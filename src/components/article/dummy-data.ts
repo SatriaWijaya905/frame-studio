@@ -1,13 +1,6 @@
-export const categories = [
-  "Semua",
-  "Wisuda",
-  "Wedding",
-  "Prewedding",
-  "Family",
-  "Product",
-  "Portrait",
-  "Editing"
-];
+import { ARTICLE_CATEGORIES } from "@/services/articleService";
+
+export const categories = ARTICLE_CATEGORIES;
 
 export interface Article {
   id: string;

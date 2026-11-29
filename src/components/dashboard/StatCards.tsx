@@ -2,9 +2,10 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import { CalendarCheck, CalendarDays, ImageIcon, Wallet } from 'lucide-react';
 import { formatIDR } from '@/services/packageService';
+import type { Booking } from '@/utils/bookingMapper';
 
 interface Props {
-  bookings?: any[];
+  bookings?: Booking[];
   galleryCount?: number;
   isLoadingGallery?: boolean;
 }

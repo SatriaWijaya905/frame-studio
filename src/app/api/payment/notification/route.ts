@@ -6,11 +6,13 @@ import type {
 } from '@/types/payment';
 import { midtransStatusToBookingPaymentStatus } from '@/types/payment';
 import { createNotification } from '@/services/notificationService';
+import { isSettlementPaymentCode } from '@/utils/paymentTransactions';
 
 // ── Buat Supabase client server-side ──────────────────────────────────────────
 function createServerSupabaseClient() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!;
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!;
   return createClient(supabaseUrl, supabaseKey);
 }
 
@@ -102,7 +104,7 @@ export async function POST(request: NextRequest) {
 
     const { data: payment, error: paymentError } = await supabase
       .from('payments')
-      .select('id, booking_id, payment_status, transaction_id, bookings(user_id)')
+      .select('id, booking_id, payment_code, amount, payment_status, transaction_id, bookings(user_id, payment_status)')
       .eq('payment_code', order_id)
       .single();
 
@@ -131,11 +133,37 @@ export async function POST(request: NextRequest) {
 
     // 4. Tentukan status baru berdasarkan transaction_status Midtrans
     const midtransStatus = transaction_status as MidtransTransactionStatus;
+    const isSettlement = isSettlementPaymentCode(payment.payment_code);
+    const bookingsData = payment.bookings as unknown as
+      | { user_id: string | null; payment_status: string | null }[]
+      | { user_id: string | null; payment_status: string | null }
+      | null;
+    const relatedBooking = Array.isArray(bookingsData) ? bookingsData[0] : bookingsData;
+    const isSuccessful = midtransStatus === 'settlement' || midtransStatus === 'capture';
+
+    if (
+      isSuccessful &&
+      (!Number.isSafeInteger(Number(payment.amount)) ||
+        Number(payment.amount) !== Number(gross_amount))
+    ) {
+      console.error(`[Webhook Error] Nominal pembayaran tidak sesuai untuk payment ${payment.id}.`);
+      return NextResponse.json({ error: 'Nominal transaksi tidak sesuai.' }, { status: 422 });
+    }
 
     if (
       payment.payment_status === midtransStatus &&
       (payment.transaction_id === transaction_id || !transaction_id)
     ) {
+      if (isSettlement && isSuccessful) {
+        const { error: bookingError } = await supabase
+          .from('bookings')
+          .update({ payment_status: 'Lunas', updated_at: new Date().toISOString() })
+          .eq('id', payment.booking_id);
+        if (bookingError) {
+          console.error('[Webhook Error] Gagal menyinkronkan booking lunas:', bookingError);
+          return NextResponse.json({ error: 'Gagal memperbarui status booking.' }, { status: 500 });
+        }
+      }
       console.log(`[Webhook] Skip duplicate notification for payment ${payment.id}, status ${midtransStatus}`);
       return NextResponse.json({
         success: true,
@@ -177,11 +205,14 @@ export async function POST(request: NextRequest) {
     console.log(`[Webhook Success] Payment ${payment.id} updated with status: ${midtransStatus}`);
 
     // 6. Update tabel bookings.payment_status
-    if (midtransStatus === 'settlement' || midtransStatus === 'capture') {
+    if (isSuccessful) {
+      const bookingPaymentStatus = isSettlement
+        ? 'Lunas'
+        : relatedBooking?.payment_status === 'Lunas' ? 'Lunas' : 'DP Dibayar';
       const { error: updateBookingError } = await supabase
         .from('bookings')
         .update({
-          payment_status: 'DP Dibayar',
+          payment_status: bookingPaymentStatus,
           updated_at: new Date().toISOString(),
         })
         .eq('id', payment.booking_id);
@@ -193,18 +224,19 @@ export async function POST(request: NextRequest) {
           { status: 500 }
         );
       }
-      console.log(`[Webhook Success] Booking ${payment.booking_id} updated to DP Dibayar`);
+      console.log(`[Webhook Success] Booking ${payment.booking_id} updated to ${bookingPaymentStatus}`);
 
       // Create Notification Pembayaran berhasil
-      const bookingsData = payment.bookings as any;
-      const userId = Array.isArray(bookingsData) ? bookingsData[0]?.user_id : bookingsData?.user_id;
+      const userId = relatedBooking?.user_id;
       if (userId) {
         await createNotification(
           {
             userId,
             bookingId: payment.booking_id,
-            title: 'Pembayaran berhasil',
-            message: 'Pembayaran untuk booking Anda telah berhasil.',
+            title: isSettlement ? 'Pelunasan berhasil' : 'Pembayaran berhasil',
+            message: isSettlement
+              ? 'Pelunasan untuk booking Anda telah berhasil.'
+              : 'Pembayaran untuk booking Anda telah berhasil.',
             type: 'payment_success',
           },
           supabase
@@ -214,7 +246,7 @@ export async function POST(request: NextRequest) {
       // Untuk status selain settlement/capture, jangan mengubah booking menjadi Lunas.
       // Kita bisa memperbarui status booking menjadi "Gagal" jika status transaksinya expire/cancel/deny
       const newBookingPaymentStatus = midtransStatusToBookingPaymentStatus(midtransStatus);
-      if (newBookingPaymentStatus === 'Gagal') {
+      if (newBookingPaymentStatus === 'Gagal' && !isSettlement) {
         const { error: updateBookingError } = await supabase
           .from('bookings')
           .update({

@@ -12,10 +12,9 @@ import {
   Heart,
   User,
   Settings,
-  LogOut,
+  Globe,
   Camera,
 } from 'lucide-react';
-import { useAuth } from '@/context/AuthContext';
 import { useWebsiteSettings } from '@/hooks/useWebsiteSettings';
 
 // ─── Nav Sections ─────────────────────────────────────────────────────────────
@@ -53,7 +52,6 @@ const NAV_SECTIONS = [
 // Exported separately so it can be used inside the mobile Sheet in Header.tsx
 export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
-  const { logout } = useAuth();
   const { settings: siteSettings, isLoading: isSettingsLoading } = useWebsiteSettings();
 
   const isActive = (href: string) => {
@@ -131,15 +129,16 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         ))}
       </nav>
 
-      {/* Bottom — Logout */}
+      {/* Bottom — Website */}
       <div className="border-t border-[#E5E7EB] px-4 py-4 shrink-0">
-        <button
-          onClick={() => { logout(); onNavigate?.(); }}
-          className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium text-red-500 transition-colors hover:bg-red-50"
+        <Link
+          href="/"
+          onClick={onNavigate}
+          className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium text-[#6B7280] transition-colors hover:bg-[#FAFAFA] hover:text-[#111827]"
         >
-          <LogOut className="h-5 w-5 shrink-0" />
-          Logout
-        </button>
+          <Globe className="h-5 w-5 shrink-0" />
+          Kembali ke Website
+        </Link>
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, use } from 'react';
 import { motion } from 'framer-motion';
 import Link from 'next/link';
 import { ArrowLeft, CalendarDays, Clock, MapPin } from 'lucide-react';
@@ -13,6 +13,7 @@ import BookingActions      from '@/components/dashboard/booking/BookingActions';
 import { supabase } from '@/lib/supabase';
 import { mapDbBookingToBooking } from '@/utils/bookingMapper';
 import { isCashPaymentMethod } from '@/constants/payment';
+import type { Booking } from '@/utils/bookingMapper';
 
 // ── Status badge config matching DB values ───────────────────────────────────
 const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
@@ -25,15 +26,10 @@ const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
   'expired':      { label: 'Kedaluwarsa',         className: 'bg-gray-100  text-gray-600   border border-gray-200'       },
 };
 
-export default function BookingDetailPage({ params }: { params: any }) {
-  // Safely unwrap params which is a Promise in Next.js 15+
-  const resolvedParams = params && typeof params.then === 'function'
-    ? React.use(params) as { id: string }
-    : params as { id: string };
+export default function BookingDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params);
 
-  const id = resolvedParams?.id;
-
-  const [booking, setBooking] = useState<any>(null);
+  const [booking, setBooking] = useState<Booking | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -92,8 +88,6 @@ export default function BookingDetailPage({ params }: { params: any }) {
     if (!id) return;
 
     try {
-      setIsLoading(true);
-
       const { data: { user: authUser }, error: authError } = await supabase.auth.getUser();
 
       if (authError || !authUser?.id) {
@@ -123,7 +117,27 @@ export default function BookingDetailPage({ params }: { params: any }) {
         console.error("Gagal mengambil detail booking:", fetchError);
         setError("Gagal memuat detail booking.");
       } else if (data) {
-        setBooking(mapDbBookingToBooking(data));
+        const { data: paymentRows, error: paymentError } = await supabase
+          .from('payments')
+          .select('amount, payment_code, payment_status, paid_at')
+          .eq('booking_id', id)
+          .order('created_at', { ascending: true });
+
+        if (paymentError) {
+          console.error('[BookingDetail] Gagal membaca riwayat pembayaran:', paymentError);
+          setError('Gagal memuat riwayat pembayaran.');
+          return;
+        }
+
+        setBooking({
+          ...mapDbBookingToBooking(data),
+          paymentTransactions: (paymentRows || []).map((payment) => ({
+            amount: Number(payment.amount),
+            paymentCode: payment.payment_code,
+            paymentStatus: payment.payment_status,
+            paidAt: payment.paid_at,
+          })),
+        });
       } else {
         setBooking(null);
       }
@@ -137,7 +151,7 @@ export default function BookingDetailPage({ params }: { params: any }) {
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-    fetchBookingDetail();
+    void Promise.resolve().then(fetchBookingDetail);
   }, [fetchBookingDetail]);
 
   if (isLoading) {

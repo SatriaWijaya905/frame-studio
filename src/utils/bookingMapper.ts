@@ -1,10 +1,22 @@
 import { formatIDR } from "@/services/packageService";
 import { calculatePaymentBreakdown, DP_PERCENTAGE } from "@/constants/payment";
+import {
+  isBookingDetailsSnapshot,
+  type BookingDetailsSnapshot,
+} from "@/utils/bookingDetails";
+import { getSubjectLabel } from "@/utils/packageDetails";
 
 export interface BookingTimelineItem {
   label: string;
   done: boolean;
   date?: string;
+}
+
+export interface BookingPaymentTransaction {
+  amount: number;
+  paymentCode: string | null;
+  paymentStatus: string | null;
+  paidAt: string | null;
 }
 
 export interface Booking {
@@ -18,6 +30,8 @@ export interface Booking {
   date: string;
   time: string;
   people: number;
+  peopleLabel: string;
+  bookingDetails: BookingDetailsSnapshot | null;
   notes: string;
   photographer: string;
   price: string;
@@ -28,6 +42,7 @@ export interface Booking {
   paymentMethod: string | null;
   dpPercentage: number;
   remainingRaw: number;
+  paymentTransactions: BookingPaymentTransaction[];
   status: string;
   timeline: BookingTimelineItem[];
   adminNote: string | null;
@@ -49,8 +64,43 @@ export interface Booking {
   locationAddress: string | null;
   /** Catatan tambahan lokasi aktual */
   locationNote: string | null;
+  scheduleStatus: "pending" | "approved" | "rejected" | null;
+  scheduleNote: string | null;
   /** Durasi layanan untuk paket daily (misal: "Full Day", "6 Jam", dll.) */
   duration?: string | null;
+}
+
+export interface DbBookingInput {
+  id: string;
+  user_id?: string | null;
+  total_price?: number | null;
+  dp_percentage?: number | null;
+  dp_amount?: number | null;
+  remaining_amount?: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  booking_status?: string | null;
+  payment_status?: string | null;
+  packages?: { title?: string | null; duration?: string | null } | null;
+  service_type?: string | null;
+  location_type?: string | null;
+  location_name?: string | null;
+  location_address?: string | null;
+  location_note?: string | null;
+  customer_name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  booking_date?: string | null;
+  booking_time?: string | null;
+  booking_code?: string | null;
+  payment_deadline?: string | null;
+  payment_method?: string | null;
+  notes?: string | null;
+  admin_note?: string | null;
+  schedule_status?: string | null;
+  schedule_note?: string | null;
+  duration?: string | null;
+  booking_details?: unknown;
 }
 
 export function formatIndonesianDate(dateStr: string): string {
@@ -83,9 +133,12 @@ export function formatBookingTime(timeStr: string | null | undefined): string {
   return timeStr;
 }
 
-export function mapDbBookingToBooking(db: any): Booking {
-  const priceRaw = db.total_price || 0;
+export function mapDbBookingToBooking(db: DbBookingInput): Booking {
+  const priceRaw = Number(db.total_price ?? 0);
   const price = formatIDR(priceRaw);
+  const bookingDetails = isBookingDetailsSnapshot(db.booking_details)
+    ? db.booking_details
+    : null;
   
   const breakdown = calculatePaymentBreakdown(priceRaw);
   const dpPercentage = Number(db.dp_percentage ?? DP_PERCENTAGE);
@@ -113,7 +166,7 @@ export function mapDbBookingToBooking(db: any): Booking {
   });
 
   // Timeline
-  let timeline = [];
+  let timeline: BookingTimelineItem[];
   if (db.booking_status === 'Ditolak') {
     timeline = [
       { label: 'Booking Dibuat', done: true, date: formattedCreated },
@@ -140,38 +193,43 @@ export function mapDbBookingToBooking(db: any): Booking {
     'keluarga': 'Keluarga',
     'personal-branding': 'Personal Branding',
     'produk-umkm': 'Produk & UMKM',
+    'pas-foto': 'Pas Foto',
     'korporat': 'Korporat',
     'event': 'Event',
   };
-  const serviceType: string | null = db.service_type || null;
+  const serviceType = db.service_type || null;
   const serviceLabel: string | null = serviceType ? (SERVICE_LABELS[serviceType] ?? serviceType) : null;
-  const locationType: string | null = db.location_type || null;
+  const locationType = db.location_type || null;
   const locationName: string | null = db.location_name || db.location_type || null;
   const locationAddress: string | null = db.location_address || null;
   const locationNote: string | null = db.location_note || null;
 
   return {
-    id: db.id, // Primary key for detail page URL linking
-    user_id: db.user_id, // Keep user_id for authorization check
+    id: db.id,
+    user_id: db.user_id,
     customerName: db.customer_name || "",
     email: db.email || "",
     whatsapp: db.phone || "",
     package: pkgTitle,
     branch: "Frame Studio",
-    date: formatIndonesianDate(db.booking_date),
+    date: formatIndonesianDate(db.booking_date ?? ''),
     time: formatBookingTime(db.booking_time),
-    people: 1,
+    people: bookingDetails?.subjectCount ?? 1,
+    peopleLabel: bookingDetails?.subjectLabel ??
+      (serviceType ? getSubjectLabel(serviceType) : "Orang"),
+    bookingDetails,
     notes: db.notes || "",
     photographer: "-",
     price,
     priceRaw,
     dp,
     dpRaw,
-    paymentStatus: db.payment_status as any, // Cast to any to allow DB values
+    paymentStatus: db.payment_status || 'Belum Bayar',
     paymentMethod: db.payment_method || null,
     dpPercentage,
     remainingRaw,
-    status: db.booking_status as any, // Cast to any to allow DB values
+    paymentTransactions: [],
+    status: db.booking_status || 'Menunggu',
     timeline,
     adminNote: db.admin_note || null,
     bookingDateRaw: db.booking_date || "",
@@ -183,6 +241,12 @@ export function mapDbBookingToBooking(db: any): Booking {
     locationName,
     locationAddress,
     locationNote,
+    scheduleStatus: db.schedule_status === 'pending' ||
+      db.schedule_status === 'approved' ||
+      db.schedule_status === 'rejected'
+      ? db.schedule_status
+      : null,
+    scheduleNote: db.schedule_note || null,
     duration: db.duration || db.packages?.duration || null,
-  } as any;
+  };
 }

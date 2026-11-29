@@ -49,8 +49,8 @@ export default function PaymentCountdownTimer({
     return Math.max(0, deadlineMs - Date.now());
   }, [paymentDeadline]);
 
-  const [remainingMs, setRemainingMs] = useState<number>(getRemainingMs());
-  const [isExpired, setIsExpired] = useState<boolean>(getRemainingMs() <= 0);
+  const [remainingMs, setRemainingMs] = useState<number>(0);
+  const [isExpired, setIsExpired] = useState<boolean>(false);
   const [isExpiring, setIsExpiring] = useState<boolean>(false);
   const [expireError, setExpireError] = useState<string | null>(null);
   const [paymentFeedback, setPaymentFeedback] = useState<string | null>(null);
@@ -128,36 +128,33 @@ export default function PaymentCountdownTimer({
 
   // ── Countdown tick ───────────────────────────────────────────────────────────
   useEffect(() => {
-    // Cek langsung saat mount: apakah sudah expired?
-    const initial = getRemainingMs();
-    if (initial <= 0) {
-      setIsExpired(true);
-      setRemainingMs(0);
-      handleExpire();
-      return;
-    }
-
-    setRemainingMs(initial);
-    setIsExpired(false);
-
-    // Set interval: hitung ulang dari DB deadline setiap detik
-    // (bukan decrement lokal — ini memastikan refresh-proof)
-    intervalRef.current = setInterval(() => {
-      const remaining = getRemainingMs();
-      setRemainingMs(remaining);
-
-      if (remaining <= 0) {
-        // Hentikan interval dan trigger expire
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current);
-          intervalRef.current = null;
-        }
+    const startupTimer = window.setTimeout(() => {
+      const initial = getRemainingMs();
+      setRemainingMs(initial);
+      if (initial <= 0) {
         setIsExpired(true);
-        handleExpire();
+        void handleExpire();
+        return;
       }
-    }, 1000);
+
+      setIsExpired(false);
+      intervalRef.current = setInterval(() => {
+        const remaining = getRemainingMs();
+        setRemainingMs(remaining);
+
+        if (remaining <= 0) {
+          if (intervalRef.current) {
+            clearInterval(intervalRef.current);
+            intervalRef.current = null;
+          }
+          setIsExpired(true);
+          void handleExpire();
+        }
+      }, 1000);
+    }, 0);
 
     return () => {
+      window.clearTimeout(startupTimer);
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;

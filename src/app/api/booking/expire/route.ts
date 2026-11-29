@@ -72,7 +72,7 @@ export async function POST(request: NextRequest) {
     // 3. Ambil booking dari database dan validasi kepemilikan
     const { data: booking, error: bookingError } = await supabase
       .from('bookings')
-      .select('id, booking_status, payment_status, payment_deadline, user_id')
+      .select('*')
       .eq('id', bookingId)
       .eq('user_id', userId) // Keamanan: hanya bisa expire booking sendiri
       .single();
@@ -81,6 +81,21 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: 'Booking tidak ditemukan atau bukan milik Anda.' },
         { status: 404 }
+      );
+    }
+
+    if (
+      booking.booking_details &&
+      typeof booking.booking_details === 'object' &&
+      booking.booking_details.subjectPricingStatus === 'admin_confirmation'
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          status: 'Menunggu Konfirmasi Harga',
+          message: 'Booking tidak kedaluwarsa sebelum admin mengonfirmasi harga final.',
+        },
+        { status: 409 },
       );
     }
 

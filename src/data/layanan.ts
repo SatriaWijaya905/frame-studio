@@ -4,6 +4,7 @@ import {
   Church,
   GraduationCap,
   Heart,
+  IdCard,
   Package,
   UserCircle,
   Users,
@@ -20,7 +21,17 @@ export interface ServiceItem {
   results: string;
   image: string;
   longDescription?: string;
+  highlights?: string[];
+  backgroundOptions?: string[];
+  photoSizes?: string[];
+  packages?: ServicePackage[];
   bookingConfig?: ServiceBookingConfig;
+}
+
+export interface ServicePackage {
+  name: string;
+  price: number;
+  features: string[];
 }
 
 export type BookingUnit = "hour" | "half_day" | "day";
@@ -29,6 +40,7 @@ export interface ServiceBookingConfig {
   unit: BookingUnit;
   duration?: number;
   capacity?: number;
+  fixedDurationMinutes?: number;
 }
 
 export const SERVICES: ServiceItem[] = [
@@ -123,6 +135,62 @@ export const SERVICES: ServiceItem[] = [
       "Kami membantu brand dan UMKM menampilkan produk dengan komposisi visual yang kuat, detail produk yang jelas, dan style yang sesuai dengan target pasar Anda.",
   },
   {
+    slug: "pas-foto",
+    icon: IdCard,
+    title: "Pas Foto",
+    description:
+      "Layanan fotografi pas foto profesional untuk berbagai kebutuhan administrasi, seperti KTP, SIM, ijazah, lamaran kerja, sertifikat, dan dokumen resmi lainnya. Dilengkapi pencahayaan studio, pengaturan background, editing foto, serta pilihan hasil digital dan cetak.",
+    duration: "20 menit",
+    location: "Studio",
+    results: "Digital & cetak",
+    image: "/images/pas-foto-placeholder.svg",
+    bookingConfig: { unit: "hour", fixedDurationMinutes: 20 },
+    longDescription:
+      "Layanan fotografi pas foto profesional untuk berbagai kebutuhan administrasi, seperti KTP, SIM, ijazah, lamaran kerja, sertifikat, dan dokumen resmi lainnya. Dilengkapi pencahayaan studio, pengaturan background, editing foto, serta pilihan hasil digital dan cetak.",
+    highlights: [
+      "Pencahayaan studio untuk hasil yang rapi dan konsisten.",
+      "Editing foto serta penyesuaian background sesuai kebutuhan dokumen.",
+      "Pilihan hasil digital resolusi tinggi maupun cetak.",
+    ],
+    backgroundOptions: ["Merah", "Biru", "Putih"],
+    photoSizes: ["2x3", "3x4", "4x6"],
+    packages: [
+      {
+        name: "Pas Foto Digital",
+        price: 45000,
+        features: [
+          "Sesi pemotretan satu orang.",
+          "Editing foto dan penyesuaian background.",
+          "Pilihan background merah, biru, atau putih.",
+          "File digital resolusi tinggi.",
+          "Pilihan ukuran 2x3, 3x4, dan 4x6.",
+        ],
+      },
+      {
+        name: "Pas Foto Cetak",
+        price: 60000,
+        features: [
+          "Sesi pemotretan satu orang.",
+          "Editing foto dan pilihan background.",
+          "Satu file digital.",
+          "Empat lembar hasil cetak.",
+          "Pilihan ukuran cetak 2x3, 3x4, atau 4x6.",
+        ],
+      },
+      {
+        name: "Pas Foto Lengkap",
+        price: 80000,
+        features: [
+          "Sesi pemotretan satu orang.",
+          "Editing foto profesional dan pilihan background.",
+          "Satu file digital resolusi tinggi.",
+          "Delapan lembar hasil cetak.",
+          "Pilihan ukuran cetak 2x3, 3x4, dan 4x6.",
+        ],
+      },
+    ],
+  },
+  {
     slug: "korporat",
     icon: Briefcase,
     title: "Korporat",
@@ -148,6 +216,7 @@ export const SERVICES: ServiceItem[] = [
     results: "50–200+ foto",
     image:
       "/images/images_unsplash_com/0342e74e8be9e10d.jpg",
+    bookingConfig: { unit: "hour" },
     longDescription:
       "Dari acara formal hingga gathering keluarga, kami membantu menangkap atmosfer, interaksi, dan momen berharga tanpa kehilangan detail penting dari setiap event Anda.",
   },

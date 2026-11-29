@@ -1,4 +1,4 @@
-import { createClient as createSupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 import type { NotificationType } from '@/types/notification';
 
@@ -15,7 +15,7 @@ export async function createNotification(
     message: string;
     type: NotificationType;
   },
-  serverSupabase?: any // Jika dipanggil dari API route, pass serverSupabase client
+  serverSupabase?: SupabaseClient
 ) {
   const client = serverSupabase || supabase;
 

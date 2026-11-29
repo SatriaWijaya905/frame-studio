@@ -8,11 +8,12 @@ import GallerySection from '@/components/dashboard/GallerySection';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { mapDbBookingToBooking } from '@/utils/bookingMapper';
+import type { Booking, DbBookingInput } from '@/utils/bookingMapper';
 import { getUserGalleries } from '@/services/galleryService';
 
 export default function DashboardPage() {
   const { user } = useAuth();
-  const [bookings, setBookings] = useState<any[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
   const [galleryCount, setGalleryCount] = useState<number>(0);
   const [previewPhotos, setPreviewPhotos] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -25,9 +26,6 @@ export default function DashboardPage() {
 
     async function fetchDashboardData() {
       try {
-        setIsLoading(true);
-        setIsLoadingGallery(true);
-
         // 1. Ambil data booking milik customer yang sedang login
         const { data: bookingData, error: fetchError } = await supabase
           .from("bookings")
@@ -46,7 +44,7 @@ export default function DashboardPage() {
           console.error("Gagal mengambil data booking:", fetchError);
           setError("Gagal memuat data booking Anda.");
         } else {
-          setBookings((bookingData || []).map(mapDbBookingToBooking));
+          setBookings(((bookingData || []) as DbBookingInput[]).map(mapDbBookingToBooking));
         }
 
         // 2. Ambil galeri khusus milik customer yang sedang login (user_id)

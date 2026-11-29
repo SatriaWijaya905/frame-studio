@@ -18,13 +18,14 @@ export type PaymentState =
 interface UsePaymentOptions {
   /** Dipanggil setelah status payment berubah (untuk refresh UI) */
   onStatusChange?: (status: PaymentState) => void;
+  onReconciled?: () => void;
   paymentMethod?: string | null;
 }
 
 interface UsePaymentReturn {
   paymentState: PaymentState;
   errorMessage: string | null;
-  initiatePayment: (bookingId: string) => Promise<void>;
+  initiatePayment: (bookingId: string, endpoint?: '/api/payment/create' | '/api/payment/settlement') => Promise<void>;
   resetPayment: () => void;
 }
 
@@ -47,7 +48,10 @@ export function usePayment(options?: UsePaymentOptions): UsePaymentReturn {
     options?.onStatusChange?.(state);
   };
 
-  const initiatePayment = async (bookingId: string) => {
+  const initiatePayment = async (
+    bookingId: string,
+    endpoint: '/api/payment/create' | '/api/payment/settlement' = '/api/payment/create',
+  ) => {
     if (isCashPaymentMethod(options?.paymentMethod)) return;
 
     updateState('loading');
@@ -63,8 +67,7 @@ export function usePayment(options?: UsePaymentOptions): UsePaymentReturn {
         return;
       }
 
-      // POST ke /api/payment/create
-      const response = await fetch('/api/payment/create', {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -123,6 +126,7 @@ export function usePayment(options?: UsePaymentOptions): UsePaymentReturn {
                   ok: response.ok,
                   status: statusData,
                 });
+                if (response.ok) options?.onReconciled?.();
               }
             } catch (err) {
               console.error('[Payment] Gagal melakukan reconciliation status Midtrans:', err);

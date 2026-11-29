@@ -1,5 +1,7 @@
 import Navbar from "@/components/layout/Navbar";
 import Footer from "@/components/layout/Footer";
+import { data } from "framer-motion/client";
+import app from "next/app";
 
 export default function PublicLayout({
   children,

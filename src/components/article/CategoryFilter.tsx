@@ -1,6 +1,6 @@
 "use client";
 
-import { categories } from "./dummy-data";
+import { ARTICLE_CATEGORIES } from "@/services/articleService";
 
 interface CategoryFilterProps {
   active: string;
@@ -8,10 +8,9 @@ interface CategoryFilterProps {
 }
 
 export default function CategoryFilter({ active, onChange }: CategoryFilterProps) {
-
   return (
     <div className="flex flex-wrap justify-center gap-3 mt-8">
-      {categories.map((category) => (
+      {ARTICLE_CATEGORIES.map((category) => (
         <button
           key={category}
           onClick={() => onChange(category)}

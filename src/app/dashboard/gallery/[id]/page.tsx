@@ -16,8 +16,8 @@ import { useAuth } from '@/context/AuthContext';
 import { getUserAlbumById, getAlbumPhotos, updateGalleryPhotoFavorite } from '@/services/galleryService';
 import type { GalleryAlbum, GalleryPhoto } from '@/services/galleryService';
 
-export default function AlbumDetailPage({ params }: { params: any }) {
-  const { user } = useAuth();
+export default function AlbumDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { user, isLoading: isAuthLoading } = useAuth();
   // Tipe dari galleryService — tidak lagi dari dummy-gallery
   const [album, setAlbum] = useState<GalleryAlbum | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -31,25 +31,17 @@ export default function AlbumDetailPage({ params }: { params: any }) {
   const [updatingFavoriteId, setUpdatingFavoriteId] = useState<string | null>(null);
 
   // Unwrap params Promise
-  const resolvedParams = params && typeof params.then === 'function'
-    ? use(params) as { id: string }
-    : params as { id: string };
-
-  const id = resolvedParams?.id;
+  const { id } = use(params);
 
   useEffect(() => {
     const currentUserId = user?.id;
 
-    if (!currentUserId || !id) {
-      setIsLoading(false);
-      return;
-    }
+    if (!currentUserId || !id) return;
 
     async function loadAlbumAndPhotos() {
       if (!currentUserId || !id) return;
 
       try {
-        setIsLoading(true);
         setPhotoError(null);
 
         // Langkah 1: Ambil album + validasi kepemilikan via bookings.user_id
@@ -80,7 +72,7 @@ export default function AlbumDetailPage({ params }: { params: any }) {
     loadAlbumAndPhotos();
   }, [user, id]);
 
-  if (isLoading) {
+  if (isAuthLoading || (Boolean(user) && isLoading)) {
     return (
       <div className="flex min-h-[400px] items-center justify-center bg-[#FAFAFA]">
         <div className="text-center">

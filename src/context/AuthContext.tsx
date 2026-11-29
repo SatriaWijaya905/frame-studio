@@ -1,8 +1,9 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import type { User } from "@supabase/supabase-js";
 
 // Tipe role yang valid sesuai tabel profiles
 export type UserRole = "customer" | "admin_transaksi" | "super_admin";
@@ -53,22 +54,21 @@ async function fetchUserProfile(
   }
 }
 
-async function hydrateAuthUser(session: { user: any } | null): Promise<AuthUser | null> {
-  if (!session?.user) return null;
+async function hydrateAuthUser(user: User | null): Promise<AuthUser | null> {
+  if (!user) return null;
 
-  const su = session.user;
   const fallbackName =
-    su.user_metadata?.full_name ||
-    su.user_metadata?.name ||
-    su.email?.split("@")[0] ||
+    user.user_metadata?.full_name ||
+    user.user_metadata?.name ||
+    user.email?.split("@")[0] ||
     "User";
 
-  const { id: profileId, name, role, phone, avatar_url } = await fetchUserProfile(su.id, fallbackName);
+  const { id: profileId, name, role, phone, avatar_url } = await fetchUserProfile(user.id, fallbackName);
 
   return {
     id: profileId,
     name,
-    email: su.email || "",
+    email: user.email || "",
     role,
     phone,
     avatar_url,
@@ -92,43 +92,133 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const router = useRouter();
+  const requestVersionRef = useRef(0);
+  const authEventVersionRef = useRef(0);
+  const latestSessionUserIdRef = useRef<string | null>(null);
+  const hydratedUserIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(false);
+
+  const applySessionUser = useCallback(async (sessionUser: User | null, requestVersion: number) => {
+    if (!sessionUser) {
+      if (!mountedRef.current || requestVersionRef.current !== requestVersion) return;
+      latestSessionUserIdRef.current = null;
+      hydratedUserIdRef.current = null;
+      setUser(null);
+      setIsLoading(false);
+      return;
+    }
+
+    try {
+      const nextUser = await hydrateAuthUser(sessionUser);
+      if (!mountedRef.current || requestVersionRef.current !== requestVersion) return;
+      latestSessionUserIdRef.current = sessionUser.id;
+      hydratedUserIdRef.current = sessionUser.id;
+      setUser(nextUser);
+      setIsLoading(false);
+    } catch (error) {
+      console.error("[AuthContext] Failed to load authenticated user profile:", error);
+      if (!mountedRef.current || requestVersionRef.current !== requestVersion) return;
+      setIsLoading(false);
+    }
+  }, []);
 
   const refreshUserProfile = async () => {
+    const requestVersion = ++requestVersionRef.current;
     const { data: { session } } = await supabase.auth.getSession();
-    setUser(await hydrateAuthUser(session));
+    if (!mountedRef.current || requestVersionRef.current !== requestVersion) return;
+
+    const sessionUser = session?.user ?? null;
+    latestSessionUserIdRef.current = sessionUser?.id ?? null;
+    if (sessionUser && hydratedUserIdRef.current !== sessionUser.id) {
+      setUser(null);
+      setIsLoading(true);
+    }
+    await applySessionUser(sessionUser, requestVersion);
   };
 
   useEffect(() => {
-    // 1. Cek session aktif saat pertama kali load
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
-      setUser(await hydrateAuthUser(session));
-      setIsLoading(false);
-    }).catch(() => setIsLoading(false));
+    mountedRef.current = true;
+    const initialRequestVersion = ++requestVersionRef.current;
 
-    // 2. Dengarkan perubahan auth state (login/logout dari tab lain, dsb.)
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, session) => {
-        setUser(await hydrateAuthUser(session));
+      (_event, session) => {
+        if (!mountedRef.current) return;
+
+        const requestVersion = ++requestVersionRef.current;
+        authEventVersionRef.current += 1;
+        const sessionUser = session?.user ?? null;
+        latestSessionUserIdRef.current = sessionUser?.id ?? null;
+
+        if (!sessionUser) {
+          hydratedUserIdRef.current = null;
+          setUser(null);
+          setIsLoading(false);
+          return;
+        }
+
+        if (hydratedUserIdRef.current !== sessionUser.id) {
+          setUser(null);
+          setIsLoading(true);
+        }
+
+        window.setTimeout(() => {
+          void applySessionUser(sessionUser, requestVersion);
+        }, 0);
       }
     );
 
-    return () => subscription.unsubscribe();
-  }, []);
+    void supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!mountedRef.current || requestVersionRef.current !== initialRequestVersion) return;
+
+      const sessionUser = session?.user ?? null;
+      latestSessionUserIdRef.current = sessionUser?.id ?? null;
+      if (sessionUser && hydratedUserIdRef.current !== sessionUser.id) {
+        setUser(null);
+        setIsLoading(true);
+      }
+      void applySessionUser(sessionUser, initialRequestVersion);
+    }).catch((error: unknown) => {
+      console.error("[AuthContext] Failed to initialize auth session:", error);
+      if (!mountedRef.current || requestVersionRef.current !== initialRequestVersion) return;
+      setIsLoading(false);
+    });
+
+    return () => {
+      mountedRef.current = false;
+      requestVersionRef.current += 1;
+      subscription.unsubscribe();
+    };
+  }, [applySessionUser]);
 
   const login = async (
     email: string,
     password: string,
     redirectTo?: string
   ): Promise<{ success: boolean; error?: string }> => {
-    setIsLoading(true);
+    const requestVersion = requestVersionRef.current;
+    if (mountedRef.current) setIsLoading(true);
 
-    const { data, error } = await supabase.auth.signInWithPassword({
+    const signInResult = await supabase.auth.signInWithPassword({
       email,
       password,
+    }).catch((error: unknown) => {
+      console.error("[AuthContext] Login request failed:", error);
+      if (mountedRef.current && requestVersionRef.current === requestVersion) {
+        setIsLoading(false);
+      }
+      return null;
     });
 
+    if (!signInResult) {
+      return { success: false, error: "Login gagal. Silakan coba lagi." };
+    }
+
+    const { data, error } = signInResult;
+
     if (error || !data.user) {
-      setIsLoading(false);
+      if (mountedRef.current && requestVersionRef.current === requestVersion) {
+        setIsLoading(false);
+      }
       return {
         success: false,
         error: "Email atau password salah, atau akun belum terdaftar.",
@@ -144,6 +234,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       "User";
     const { id: profileId, name, role, phone, avatar_url } = await fetchUserProfile(su.id, fallbackName);
 
+    if (!mountedRef.current) return { success: true };
+    if (latestSessionUserIdRef.current !== su.id) {
+      return { success: false, error: "Status sesi berubah. Silakan coba lagi." };
+    }
+    hydratedUserIdRef.current = su.id;
     setUser({ id: profileId, name, email: su.email || email, role, phone, avatar_url });
     setIsLoading(false);
 
@@ -154,8 +249,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
-    await supabase.auth.signOut().catch(() => {});
+    const authEventVersion = authEventVersionRef.current;
+    const { error } = await supabase.auth.signOut();
+    if (error) throw error;
+    if (!mountedRef.current) return;
+
+    if (
+      authEventVersionRef.current !== authEventVersion &&
+      latestSessionUserIdRef.current !== null
+    ) {
+      return;
+    }
+
+    requestVersionRef.current += 1;
+    latestSessionUserIdRef.current = null;
+    hydratedUserIdRef.current = null;
     setUser(null);
+    setIsLoading(false);
     router.push("/login");
   };
 

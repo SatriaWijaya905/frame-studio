@@ -1,6 +1,6 @@
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 
 const root = __dirname;
 const targetFiles = [
@@ -77,8 +77,7 @@ async function downloadImage(url) {
         if (!urlToLocal.has(url)) {
           urlToLocal.set(url, await downloadImage(url));
         }
-      } catch (error) {
-        // ignore malformed URLs
+      } catch {
       }
     }
   }

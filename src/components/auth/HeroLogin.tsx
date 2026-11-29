@@ -44,8 +44,9 @@ export default function HeroLogin() {
           transition={{ duration: 0.6, delay: 0.2, ease: "easeOut" }}
         >
           <h2 className="text-3xl md:text-4xl lg:text-[2.5rem] leading-tight font-light mb-12 text-white/95">
-            "Setiap momen memiliki cerita.<br />
-            <span className="font-medium text-white">Kami mengabadikannya dengan sempurna.</span>"
+            &ldquo;Setiap momen memiliki cerita.<br />
+            <span className="font-medium text-white">Kami mengabadikannya dengan sempurna.</span>
+            &rdquo;
           </h2>
           
           <div className="flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-8 text-sm text-[#F8F7F4]/90 tracking-wide">

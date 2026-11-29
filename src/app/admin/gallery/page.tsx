@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Camera, FileImage, Image as ImageIcon, Loader2, Search, SlidersHorizontal } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { getAdminGalleries } from '@/services/galleryService';
+import type { AdminGalleryListItem } from '@/services/galleryService';
 
 const STATUS_FILTERS = [
   { label: 'Semua', value: 'all' },
@@ -45,7 +46,7 @@ const getGalleryCategoryLabel = (value?: string | null) => {
 
 export default function AdminGalleryPage() {
   const router = useRouter();
-  const [galleries, setGalleries] = useState<any[]>([]);
+  const [galleries, setGalleries] = useState<AdminGalleryListItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -56,7 +57,6 @@ export default function AdminGalleryPage() {
   useEffect(() => {
     async function fetchGalleries() {
       try {
-        setIsLoading(true);
         setError(null);
         const data = await getAdminGalleries();
         setGalleries(data);
@@ -68,7 +68,7 @@ export default function AdminGalleryPage() {
       }
     }
 
-    fetchGalleries();
+    void fetchGalleries();
   }, []);
 
   const filtered = useMemo(() => {
@@ -86,10 +86,6 @@ export default function AdminGalleryPage() {
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
   const paginated = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search, statusFilter, pageSize]);
 
   if (isLoading) {
     return (
@@ -132,7 +128,10 @@ export default function AdminGalleryPage() {
             {STATUS_FILTERS.map((filter) => (
               <button
                 key={filter.value}
-                onClick={() => setStatusFilter(filter.value)}
+                onClick={() => {
+                  setStatusFilter(filter.value);
+                  setCurrentPage(1);
+                }}
                 className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
                   statusFilter === filter.value
                     ? 'bg-[#111827] text-white shadow-sm'
@@ -149,7 +148,10 @@ export default function AdminGalleryPage() {
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" />
               <Input
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setCurrentPage(1);
+                }}
                 placeholder="Cari customer atau kode..."
                 className="h-9 rounded-xl border-[#E5E7EB] bg-white pl-9 text-xs focus-visible:ring-[#D4AF37]"
               />
@@ -158,7 +160,10 @@ export default function AdminGalleryPage() {
               <SlidersHorizontal className="h-4 w-4 text-[#6B7280]" />
               <select
                 value={pageSize}
-                onChange={(e) => setPageSize(Number(e.target.value))}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setCurrentPage(1);
+                }}
                 className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs text-[#111827] outline-none"
               >
                 {PAGE_SIZES.map((size) => (

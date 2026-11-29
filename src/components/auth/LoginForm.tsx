@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { motion } from 'framer-motion';
 import { Button } from '@/components/ui/button';
@@ -8,11 +8,12 @@ import { Input } from '@/components/ui/input';
 import { Camera } from 'lucide-react';
 import SocialLogin from './SocialLogin';
 import { useAuth } from '@/context/AuthContext';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useWebsiteSettings } from '@/hooks/useWebsiteSettings';
 
 export default function LoginForm() {
-  const { login } = useAuth();
+  const { login, user, isLoading: isAuthLoading } = useAuth();
+  const router = useRouter();
   const searchParams = useSearchParams();
   const redirectTo = searchParams.get('redirect') || undefined;
   // Pesan error dari Google OAuth callback (jika ada)
@@ -23,18 +24,43 @@ export default function LoginForm() {
   const [rememberMe, setRememberMe] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const isSubmittingRef = useRef(false);
+  const hasRedirectedRef = useRef(false);
+
+  useEffect(() => {
+    if (isAuthLoading || loading || !user || isSubmittingRef.current || hasRedirectedRef.current) return;
+
+    hasRedirectedRef.current = true;
+    const destination = redirectTo || (
+      user.role === 'admin_transaksi'
+        ? '/admin'
+        : user.role === 'super_admin'
+          ? '/admin/super-admin'
+          : '/dashboard'
+    );
+    router.replace(destination);
+  }, [isAuthLoading, loading, redirectTo, router, user]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    isSubmittingRef.current = true;
     setLoading(true);
     setErrorMsg('');
 
-    const result = await login(formData.email, formData.password, redirectTo);
+    try {
+      const result = await login(formData.email, formData.password, redirectTo);
 
-    if (!result.success) {
-      setErrorMsg(result.error || 'Email atau password salah, atau akun belum terdaftar.');
+      if (!result.success) {
+        setErrorMsg(result.error || 'Email atau password salah, atau akun belum terdaftar.');
+      } else {
+        hasRedirectedRef.current = true;
+      }
+    } catch {
+      setErrorMsg('Terjadi kesalahan. Silakan coba lagi.');
+    } finally {
+      isSubmittingRef.current = false;
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   return (

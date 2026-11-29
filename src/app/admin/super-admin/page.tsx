@@ -30,13 +30,16 @@ export default async function SuperAdminDashboardPage() {
     .select('*', { count: 'exact', head: true })
     .eq('booking_status', 'Menunggu');
 
-  // 4. Fetch pendapatan (hanya dari yang sudah lunas/settlement/capture)
-  const { data: pendapatanData } = await supabase
-    .from('bookings')
-    .select('total_price')
-    .in('payment_status', ['Lunas', 'settlement', 'capture']);
+  // 4. Fetch pendapatan aktual dari transaksi pembayaran yang berhasil (DP & Pelunasan)
+  const { data: paymentsData } = await supabase
+    .from('payments')
+    .select('amount, payment_status')
+    .in('payment_status', ['settlement', 'capture', 'lunas', 'Lunas', 'Settlement', 'Capture']);
 
-  const totalPendapatan = pendapatanData?.reduce((sum, row) => sum + (row.total_price || 0), 0) || 0;
+  const SUCCESS_PAYMENT_STATUSES = ['lunas', 'settlement', 'capture'];
+  const totalPendapatan = (paymentsData || [])
+    .filter((row) => SUCCESS_PAYMENT_STATUSES.includes((row.payment_status || '').toLowerCase()))
+    .reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
 
   // 5. Fetch recent payments dengan relasi bookings & packages
   const { data: recentPaymentsData } = await supabase

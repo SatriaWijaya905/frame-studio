@@ -2,8 +2,7 @@
 
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Bell, Menu, Globe } from 'lucide-react';
-import Link from 'next/link';
+import { Bell, LogOut, Menu } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,11 +27,20 @@ function getInitials(name: string): string {
 
 export default function Header() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
 
   const displayName = user?.name || 'User';
   const initials = getInitials(displayName);
   const avatarSrc = user?.avatar_url || undefined;
+
+  const handleLogout = async (): Promise<void> => {
+    try {
+      await logout();
+      window.location.assign('/');
+    } catch (error) {
+      console.error('[CustomerDashboardHeader] Logout failed:', error);
+    }
+  };
 
   return (
     <header className="sticky top-0 z-40 flex h-20 w-full items-center justify-between border-b border-[#E5E7EB] bg-white/80 px-6 backdrop-blur-md sm:px-8">
@@ -40,10 +48,12 @@ export default function Header() {
         {/* Mobile Menu Trigger */}
         <div className="lg:hidden">
           <Sheet open={isMobileMenuOpen} onOpenChange={setIsMobileMenuOpen}>
-            <SheetTrigger>
-              <Button variant="ghost" size="icon" className="h-10 w-10 text-[#111827]">
-                <Menu className="h-5 w-5" />
-              </Button>
+            <SheetTrigger
+              render={
+                <Button variant="ghost" size="icon" className="h-10 w-10 text-[#111827]" />
+              }
+            >
+              <Menu className="h-5 w-5" />
             </SheetTrigger>
             <SheetContent side="left" className="p-0 w-64 border-r-0">
               <SidebarContent onNavigate={() => setIsMobileMenuOpen(false)} />
@@ -67,13 +77,15 @@ export default function Header() {
         transition={{ duration: 0.5 }}
         className="flex items-center gap-3"
       >
-        <Link
-          href="/"
-          className="hidden sm:flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-medium text-[#6B7280] transition-all hover:bg-[#FAFAFA] hover:shadow-sm hover:text-[#111827]"
+        <button
+          type="button"
+          onClick={() => void handleLogout()}
+          aria-label="Logout"
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-red-100 bg-white text-red-600 transition-all hover:bg-red-50 hover:shadow-sm sm:h-auto sm:w-auto sm:justify-start sm:gap-2 sm:px-4 sm:py-2 sm:text-sm sm:font-medium"
         >
-          <Globe className="h-4 w-4" />
-          Kembali ke Website
-        </Link>
+          <LogOut className="h-4 w-4" />
+          <span className="hidden sm:inline">Logout</span>
+        </button>
         <NotificationDropdown />
         
         <Avatar className="h-10 w-10 border border-[#E5E7EB] cursor-pointer hover:shadow-sm transition-shadow">

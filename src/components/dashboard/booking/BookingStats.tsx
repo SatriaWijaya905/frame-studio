@@ -3,9 +3,10 @@
 import React from 'react';
 import { motion } from 'framer-motion';
 import { CalendarCheck, Clock4, CheckCircle2, LayoutList } from 'lucide-react';
+import type { Booking } from '@/utils/bookingMapper';
 
 interface Props {
-  bookings: any[];
+  bookings: Booking[];
 }
 
 const containerVariants = {

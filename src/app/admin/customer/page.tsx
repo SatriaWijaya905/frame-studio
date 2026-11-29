@@ -5,31 +5,41 @@ import { supabase } from '@/lib/supabase';
 import { ShieldAlert, User, MoreVertical, CalendarClock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
+interface CustomerProfile {
+  id: string;
+  full_name: string | null;
+  phone: string | null;
+  role: string | null;
+  created_at: string | null;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Terjadi kesalahan.';
+}
+
 export default function AdminCustomerPage() {
-  const [profiles, setProfiles] = useState<any[]>([]);
+  const [profiles, setProfiles] = useState<CustomerProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchProfiles();
+    let active = true;
+    supabase
+      .from('profiles')
+      .select('id, full_name, phone, role, created_at')
+      .order('created_at', { ascending: false })
+      .then(({ data, error: fetchError }) => {
+        if (active) {
+          if (fetchError) {
+            setError(fetchError.message || 'Gagal mengambil data user.');
+          } else {
+            setProfiles(data ?? []);
+          }
+          setLoading(false);
+        }
+      });
+    return () => { active = false; };
   }, []);
-
-  const fetchProfiles = async () => {
-    setLoading(true);
-    try {
-      const { data, error: fetchError } = await supabase
-        .from('profiles')
-        .select('*')
-        .order('created_at', { ascending: false });
-      
-      if (fetchError) throw fetchError;
-      setProfiles(data || []);
-    } catch (err: any) {
-      setError(err.message || 'Gagal mengambil data user.');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleRoleChange = async (userId: string, newRole: string) => {
     try {
@@ -40,14 +50,14 @@ export default function AdminCustomerPage() {
       
       if (updateError) throw updateError;
       
-      setProfiles(profiles.map(p => p.id === userId ? { ...p, role: newRole } : p));
+      setProfiles((current) => current.map((profile) => profile.id === userId ? { ...profile, role: newRole } : profile));
       alert(`Role berhasil diubah menjadi ${newRole}.`);
-    } catch (err: any) {
-      alert(`Gagal mengubah role: ${err.message}`);
+    } catch (err: unknown) {
+      alert(`Gagal mengubah role: ${errorMessage(err)}`);
     }
   };
 
-  const formatDate = (dateStr: string) => {
+  const formatDate = (dateStr: string | null) => {
     if (!dateStr) return '-';
     return new Date(dateStr).toLocaleDateString('id-ID', {
       day: 'numeric',

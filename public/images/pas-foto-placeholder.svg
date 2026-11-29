@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" fill="none">
+  <defs>
+    <linearGradient id="wall" x1="120" y1="80" x2="1090" y2="760" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F7F1E7"/>
+      <stop offset="1" stop-color="#E8E3DB"/>
+    </linearGradient>
+    <linearGradient id="card" x1="379" y1="132" x2="829" y2="666" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFDF9"/>
+      <stop offset="1" stop-color="#F4EFE7"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#wall)" d="M0 0h1200v800H0z"/>
+  <circle cx="1020" cy="142" r="220" fill="#fff" fill-opacity=".26"/>
+  <rect x="332" y="106" width="536" height="588" rx="34" fill="url(#card)" stroke="#DED6C9" stroke-width="3"/>
+  <rect x="376" y="150" width="448" height="394" rx="20" fill="#315B91"/>
+  <path d="M376 150h448v394H376z" fill="#315B91"/>
+  <circle cx="600" cy="296" r="88" fill="#D6A17E"/>
+  <path d="M510 287c4-76 45-117 98-117 57 0 91 44 87 115-28-25-57-39-92-39-32 0-63 15-93 41Z" fill="#282421"/>
+  <path d="M482 537c11-111 58-167 118-167s107 56 118 167H482Z" fill="#E8C8A7"/>
+  <path d="M528 410c21 17 45 25 72 25 28 0 52-8 73-25l33 127H495l33-127Z" fill="#fff"/>
+  <rect x="414" y="577" width="372" height="18" rx="9" fill="#D5CEC2"/>
+  <rect x="464" y="617" width="272" height="14" rx="7" fill="#E1DBD1"/>
+  <rect x="90" y="624" width="152" height="82" rx="22" fill="#B63D4B"/>
+  <rect x="252" y="624" width="152" height="82" rx="22" fill="#315B91"/>
+  <rect x="414" y="624" width="152" height="82" rx="22" fill="#fff" stroke="#DED6C9" stroke-width="3"/>
+  <text x="166" y="675" fill="#fff" font-family="Arial, sans-serif" font-size="21" font-weight="700" text-anchor="middle">MERAH</text>
+  <text x="328" y="675" fill="#fff" font-family="Arial, sans-serif" font-size="21" font-weight="700" text-anchor="middle">BIRU</text>
+  <text x="490" y="675" fill="#5A5146" font-family="Arial, sans-serif" font-size="21" font-weight="700" text-anchor="middle">PUTIH</text>
+  <circle cx="1001" cy="576" r="68" fill="#C98A2E" fill-opacity=".14"/>
+  <path d="M965 576h72M1001 540v72" stroke="#C98A2E" stroke-linecap="round" stroke-width="8"/>
+</svg>

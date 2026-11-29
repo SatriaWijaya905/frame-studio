@@ -13,7 +13,7 @@ import { getUserGalleries } from '@/services/galleryService';
 import type { GalleryAlbum } from '@/services/galleryService';
 
 export default function GalleryPage() {
-  const { user } = useAuth();
+  const { user, isLoading: isAuthLoading } = useAuth();
   // Tipe GalleryAlbum berasal dari galleryService — bukan dummy-gallery
   const [albums, setAlbums] = useState<GalleryAlbum[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -24,22 +24,17 @@ export default function GalleryPage() {
   useEffect(() => {
     const currentUserId = user?.id;
 
-    if (!currentUserId) {
-      // User belum login — jangan tampilkan apapun, cukup hentikan loading
-      setIsLoading(false);
-      return;
-    }
+    if (!currentUserId) return;
 
     async function loadUserGalleries() {
       if (!currentUserId) return;
 
       try {
-        setIsLoading(true);
-        setError(null);
         // getUserGalleries sudah memfilter berdasarkan bookings.user_id
         // sehingga customer hanya mendapat gallery miliknya sendiri
         const data = await getUserGalleries(currentUserId);
         setAlbums(data); // data = [] jika customer belum punya gallery
+        setError(null);
       } catch (err) {
         console.error('[GalleryPage] Gagal memuat galeri:', err);
         // Jangan fallback ke dummy data — tampilkan error state
@@ -52,6 +47,7 @@ export default function GalleryPage() {
 
     loadUserGalleries();
   }, [user]);
+  const isPageLoading = isAuthLoading || (Boolean(user) && isLoading);
 
   // Statistik dihitung dari data Supabase — tidak ada angka hardcoded
   const totalAlbums = albums.length;
@@ -135,7 +131,7 @@ export default function GalleryPage() {
       />
 
       {/* SECTION 4: GRID ALBUM */}
-      {isLoading ? (
+      {isPageLoading ? (
         <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((i) => (
             <div key={i} className="h-72 rounded-3xl bg-gray-100 animate-pulse" />

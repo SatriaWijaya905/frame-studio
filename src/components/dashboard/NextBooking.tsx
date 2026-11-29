@@ -5,15 +5,16 @@ import { motion } from 'framer-motion';
 import { CalendarDays, Clock, MapPin } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import Link from 'next/link';
+import type { Booking } from '@/utils/bookingMapper';
 
 interface Props {
-  bookings?: any[];
+  bookings?: Booking[];
 }
 
 export default function NextBooking({ bookings = [] }: Props) {
   // Filter only upcoming active bookings (exclude expired)
   const upcoming = bookings
-    .filter(b => (b.status === 'Dikonfirmasi' || b.status === 'Menunggu') && b.status !== 'expired')
+    .filter(b => b.status === 'Dikonfirmasi' || b.status === 'Menunggu')
     .sort((a, b) => {
       // Sort by date (ascending) and then by time (ascending)
       const dateCompare = (a.bookingDateRaw || '').localeCompare(b.bookingDateRaw || '');

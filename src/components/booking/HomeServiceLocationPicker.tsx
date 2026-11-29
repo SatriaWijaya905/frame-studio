@@ -143,14 +143,6 @@ export default function HomeServiceLocationPicker({
   const [geoError, setGeoError] = useState<string | null>(null);
   const [isLocating, setIsLocating] = useState(false);
 
-  useEffect(() => {
-    if (open) {
-      setDraftLat(initialLat ?? null);
-      setDraftLon(initialLon ?? null);
-      setGeoError(null);
-    }
-  }, [open, initialLat, initialLon]);
-
   const handleDraftChange = useCallback((lat: number, lon: number) => {
     setDraftLat(lat);
     setDraftLon(lon);

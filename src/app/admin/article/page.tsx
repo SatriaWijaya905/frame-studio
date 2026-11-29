@@ -1,5 +1,5 @@
 import React from 'react';
-import AdminPlaceholder from '@/components/admin/AdminPlaceholder';
+import AdminArticleManager from '@/components/admin/article/AdminArticleManager';
 
 export const metadata = {
   title: "Artikel | Admin Frame Studio",
@@ -7,11 +7,5 @@ export const metadata = {
 };
 
 export default function AdminArticlePage() {
-  return (
-    <AdminPlaceholder
-      title="Artikel"
-      subtitle="Kelola artikel dan konten blog Frame Studio."
-      description="Halaman manajemen artikel sedang dalam pengembangan. Anda akan dapat menulis, mengedit, dan mempublikasikan artikel."
-    />
-  );
+  return <AdminArticleManager />;
 }

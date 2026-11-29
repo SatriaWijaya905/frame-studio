@@ -10,6 +10,11 @@ import { supabase } from '@/lib/supabase';
 import PaymentCountdownTimer from './PaymentCountdownTimer';
 import CashPaymentInstructions from './CashPaymentInstructions';
 import { isCashPaymentMethod } from '@/constants/payment';
+import {
+  COMPLETED_BOOKING_DELETE_ERROR,
+  isBookingProtectedFromDeletion,
+} from '@/utils/bookingDeletion';
+import type { Booking } from '@/utils/bookingMapper';
 
 // ── Status badge config matching DB values ───────────────────────────────────
 const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
@@ -41,7 +46,7 @@ const PAYMENT_CONFIG: Record<string, { label: string; className: string }> = {
 const FAILED_PAYMENT_STATUSES = ['Gagal', 'failed', 'failure', 'cancel', 'cancelled', 'deny', 'expire'];
 
 interface Props {
-  booking: any;
+  booking: Booking;
   index?: number;
   onRefresh?: () => void;
 }
@@ -52,7 +57,14 @@ export default function BookingCard({ booking, index = 0, onRefresh }: Props) {
     className: 'bg-gray-50 text-gray-700 border border-gray-200'
   };
 
-  const paymentCfg = PAYMENT_CONFIG[booking.paymentStatus];
+  const isPriceConfirmationPending =
+    booking.bookingDetails?.subjectPricingStatus === 'admin_confirmation';
+  const paymentCfg = isPriceConfirmationPending
+    ? {
+        label: 'Menunggu Konfirmasi Harga',
+        className: 'bg-amber-50/80 text-amber-800 border border-amber-200/80',
+      }
+    : PAYMENT_CONFIG[booking.paymentStatus];
 
   // ── Payment hook ────────────────────────────────────────────────────────────
   const [localPaymentStatus, setLocalPaymentStatus] = useState<string>(booking.paymentStatus);
@@ -95,18 +107,16 @@ export default function BookingCard({ booking, index = 0, onRefresh }: Props) {
 
   // Cek apakah booking masih pending payment + deadline aktif
   // Jika ya, tampilkan CountdownTimer (bukan tombol Bayar Sekarang biasa)
-  const deadlineIsActive =
-    booking.paymentDeadline &&
-    new Date(booking.paymentDeadline).getTime() > Date.now();
-
   const showCountdownTimer =
-    localStatus === 'Menunggu' &&
+    !isPriceConfirmationPending &&
+    (localStatus === 'Menunggu' || localStatus === 'Dikonfirmasi') &&
     localPaymentStatus === 'Belum Bayar' &&
     booking.paymentDeadline &&
     !isBookingCancelledOrDone;
 
   // Tampilkan tombol Bayar Sekarang hanya jika TIDAK ada countdown aktif
   const showPayNowButton =
+    !isPriceConfirmationPending &&
     !isBookingCancelledOrDone &&
     !isCashPaymentMethod(booking.paymentMethod) &&
     !showCountdownTimer &&
@@ -114,6 +124,7 @@ export default function BookingCard({ booking, index = 0, onRefresh }: Props) {
     (localPaymentStatus === 'Belum Bayar' || localPaymentStatus === 'pending');
 
   const showPayAgainButton =
+    !isPriceConfirmationPending &&
     !isBookingCancelledOrDone &&
     !isCashPaymentMethod(booking.paymentMethod) &&
     FAILED_PAYMENT_STATUSES.includes(localPaymentStatus);
@@ -125,13 +136,13 @@ export default function BookingCard({ booking, index = 0, onRefresh }: Props) {
     !FAILED_PAYMENT_STATUSES.includes(localPaymentStatus) &&
     (localStatus?.toLowerCase() === 'menunggu' || localStatus?.toLowerCase() === 'dikonfirmasi');
 
-  // Tombol Hapus: tampil jika booking dibatalkan/expired ATAU pembayaran gagal, dan status bukan selesai/dikonfirmasi
+  // Tombol Hapus: tampil jika booking dibatalkan/expired ATAU pembayaran gagal, dan status bukan selesai/dikonfirmasi, dan tidak lunas
   const showDeleteButton =
-    localStatus?.toLowerCase() === 'dibatalkan' ||
-    localStatus?.toLowerCase() === 'expired' ||
-    (FAILED_PAYMENT_STATUSES.includes(localPaymentStatus) &&
-     localStatus?.toLowerCase() !== 'selesai' &&
-     localStatus?.toLowerCase() !== 'dikonfirmasi');
+    !isBookingProtectedFromDeletion(localStatus, localPaymentStatus) &&
+    (localStatus?.toLowerCase() === 'dibatalkan' ||
+      localStatus?.toLowerCase() === 'expired' ||
+      (FAILED_PAYMENT_STATUSES.includes(localPaymentStatus) &&
+        localStatus?.toLowerCase() !== 'dikonfirmasi'));
 
   // Handler ketika timer habis: update local state dan refresh
   const handleCountdownExpire = useCallback(() => {
@@ -185,45 +196,37 @@ export default function BookingCard({ booking, index = 0, onRefresh }: Props) {
 
   // ── Handle hapus booking ────────────────────────────────────────────────────
   const handleDeleteBooking = async () => {
+    if (isBookingProtectedFromDeletion(localStatus, localPaymentStatus)) {
+      setDeleteError(COMPLETED_BOOKING_DELETE_ERROR);
+      return;
+    }
     setIsDeleting(true);
     setDeleteError(null);
 
     try {
-      // Dapatkan user yang sedang login untuk validasi kepemilikan
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
-      if (authError || !user) {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (sessionError || !token) {
         setDeleteError('Anda harus login untuk menghapus booking.');
         return;
       }
 
-      // Pastikan booking.user_id === user.id
-      if (booking.user_id !== user.id) {
-        setDeleteError('Anda hanya boleh menghapus booking milik sendiri.');
-        return;
-      }
-
-      // 1. Hapus payment terkait terlebih dahulu untuk menghindari foreign key error
-      const { error: paymentDeleteError } = await supabase
-        .from('payments')
-        .delete()
-        .eq('booking_id', booking.id);
-
-      if (paymentDeleteError) {
-        console.error('[Delete Booking - Payments] Error:', paymentDeleteError);
-        setDeleteError('Gagal menghapus transaksi terkait. Silakan coba lagi.');
-        return;
-      }
-
-      // 2. Hapus booking itu sendiri dari database dengan filter user_id demi keamanan
-      const { error: bookingDeleteError } = await supabase
-        .from('bookings')
-        .delete()
-        .eq('id', booking.id)
-        .eq('user_id', user.id);
-
-      if (bookingDeleteError) {
-        console.error('[Delete Booking - Bookings] Error:', bookingDeleteError);
-        setDeleteError('Gagal menghapus booking. Silakan coba lagi.');
+      const response = await fetch('/api/bookings/delete', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ bookingId: booking.id }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        setDeleteError(
+          result && typeof result === 'object' && !Array.isArray(result) &&
+            typeof (result as Record<string, unknown>).error === 'string'
+            ? (result as Record<string, string>).error
+            : 'Gagal menghapus booking. Silakan coba lagi.',
+        );
         return;
       }
 
@@ -278,7 +281,7 @@ export default function BookingCard({ booking, index = 0, onRefresh }: Props) {
               {localStatus?.toLowerCase() === 'dibatalkan' ? 'Dibatalkan' : statusCfg.label}
             </span>
             {/* Payment status badge (hanya tampil jika bukan Belum Bayar supaya tidak redundant dengan tombol) */}
-            {localPaymentStatus !== 'Belum Bayar' && paymentCfg && (
+            {(localPaymentStatus !== 'Belum Bayar' || isPriceConfirmationPending) && paymentCfg && (
               <span className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold whitespace-nowrap ${paymentCfg.className}`}>
                 {paymentCfg.label}
               </span>
@@ -312,8 +315,13 @@ export default function BookingCard({ booking, index = 0, onRefresh }: Props) {
             ) : null}
             <div className="flex items-center gap-1.5 text-[#374151]">
               <Users className="h-3.5 w-3.5 text-[#C4A55A] flex-shrink-0" />
-              <span className="font-medium text-[#111827]">{booking.people} Orang</span>
+              <span className="font-medium text-[#111827]">{booking.people} {booking.peopleLabel}</span>
             </div>
+            {booking.bookingDetails?.subjectPricingStatus === 'admin_confirmation' && (
+              <span className="inline-flex w-fit rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800">
+                Jumlah perlu konfirmasi admin
+              </span>
+            )}
           </div>
         </div>
 
@@ -327,7 +335,12 @@ export default function BookingCard({ booking, index = 0, onRefresh }: Props) {
           />
         )}
 
-        {isCashPaymentMethod(booking.paymentMethod) && !showCountdownTimer && localPaymentStatus !== 'Lunas' && (
+        {isCashPaymentMethod(booking.paymentMethod) &&
+          !isPriceConfirmationPending &&
+          !showCountdownTimer &&
+          localPaymentStatus !== 'Lunas' &&
+          !(booking.locationType === 'Outdoor' &&
+            (booking.scheduleStatus === 'pending' || booking.scheduleStatus === 'rejected')) && (
           <div className="mt-4">
             <CashPaymentInstructions />
           </div>
@@ -385,11 +398,16 @@ export default function BookingCard({ booking, index = 0, onRefresh }: Props) {
         <div className="mt-5 flex flex-col gap-3.5 border-t border-[#F3F4F6] pt-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF] block">
-              Total Pembayaran
+              {isPriceConfirmationPending ? 'Subtotal sementara' : 'Total Pembayaran'}
             </span>
             <p className="text-lg sm:text-xl font-bold tracking-tight text-[#111827]">
               {booking.price}
             </p>
+            {isPriceConfirmationPending && (
+              <p className="mt-1 max-w-md text-xs leading-relaxed text-amber-800">
+                Menunggu Konfirmasi Harga. Admin akan menghubungi Anda untuk mengonfirmasi total biaya; DP belum ditetapkan.
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

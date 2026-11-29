@@ -8,6 +8,7 @@ import BookingCard from '@/components/dashboard/booking/BookingCard';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { mapDbBookingToBooking } from '@/utils/bookingMapper';
+import type { Booking, DbBookingInput } from '@/utils/bookingMapper';
 import { isCashPaymentMethod } from '@/constants/payment';
 
 type FilterTab = 'semua' | 'Menunggu' | 'Dikonfirmasi' | 'Selesai' | 'Ditolak' | 'expired';
@@ -16,17 +17,21 @@ export default function BookingPage() {
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState<FilterTab>('semua');
   const [search, setSearch] = useState('');
-  const [bookings, setBookings] = useState<any[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const reconcilePendingPayments = useCallback(async (bookingRows: any[]) => {
+  const reconcilePendingPayments = useCallback(async (bookingRows: (DbBookingInput & {
+    payments?: { payment_code: string | null; payment_status?: string | null; created_at: string }[] | null;
+  })[]) => {
     if (!bookingRows.length) return [];
 
     const pendingRows = bookingRows.filter((bookingRow) => {
       const paymentStatus = bookingRow.payment_status ?? 'Belum Bayar';
+      const hasPendingPayment = Array.isArray(bookingRow.payments) &&
+        bookingRow.payments.some((p) => p.payment_status === 'pending');
       return !isCashPaymentMethod(bookingRow.payment_method) &&
-        (paymentStatus === 'Belum Bayar' || paymentStatus === 'pending');
+        (paymentStatus === 'Belum Bayar' || paymentStatus === 'pending' || hasPendingPayment);
     });
 
     if (!pendingRows.length) return bookingRows;
@@ -38,7 +43,7 @@ export default function BookingPage() {
 
     for (const bookingRow of pendingRows) {
       const latestPayment = Array.isArray(bookingRow.payments) && bookingRow.payments.length > 0
-        ? [...bookingRow.payments].sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0]
+        ? [...bookingRow.payments].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0]
         : null;
 
       if (!latestPayment?.payment_code) continue;
@@ -70,7 +75,6 @@ export default function BookingPage() {
     const userId = user.id;
 
     try {
-      setIsLoading(true);
       const { data, error: fetchError } = await supabase
         .from("bookings")
         .select(`
@@ -94,7 +98,9 @@ export default function BookingPage() {
         console.error("Gagal mengambil data booking:", fetchError);
         setError("Gagal memuat data booking Anda.");
       } else {
-        const bookingRows = data || [];
+        const bookingRows = (data || []) as (DbBookingInput & {
+          payments?: { payment_code: string | null; created_at: string }[] | null;
+        })[];
 
         // Reconciliation harus selesai sebelum data lama dirender.
         await reconcilePendingPayments(bookingRows);
@@ -136,7 +142,7 @@ export default function BookingPage() {
   }, [reconcilePendingPayments, user]);
 
   useEffect(() => {
-    fetchBookings();
+    void Promise.resolve().then(fetchBookings);
   }, [fetchBookings]);
 
   if (isLoading) {

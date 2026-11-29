@@ -5,9 +5,11 @@ import { motion } from 'framer-motion';
 import { MessageCircle, Download, X, Loader2, AlertCircle } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { isCashPaymentMethod } from '@/constants/payment';
+import { calculateVerifiedPaymentTotals } from '@/utils/paymentTransactions';
+import type { Booking } from '@/utils/bookingMapper';
 
 interface Props {
-  booking: any;
+  booking: Booking;
   onRefresh?: () => void;
 }
 
@@ -108,7 +110,26 @@ export default function BookingActions({ booking, onRefresh }: Props) {
       const muted = '#6B7280';
       const amount = (value: number) => `Rp ${Math.max(0, value || 0).toLocaleString('id-ID')}`;
       const paymentStatus = booking.paymentStatus || '-';
-      const remainingAmount = paymentStatus === 'Lunas' ? 0 : booking.remainingRaw;
+      const paymentTotals = calculateVerifiedPaymentTotals(
+        booking.priceRaw,
+        booking.paymentTransactions.map((payment) => ({
+          amount: payment.amount,
+          payment_code: payment.paymentCode,
+          payment_status: payment.paymentStatus,
+          paid_at: payment.paidAt,
+        })),
+      );
+      const dpPaidAmount = isCashPaymentMethod(booking.paymentMethod)
+        ? booking.dpRaw
+        : paymentTotals.dpPaid;
+      const settlementPaidAmount = isCashPaymentMethod(booking.paymentMethod)
+        ? 0
+        : paymentTotals.settlementPaid;
+      const remainingAmount = paymentStatus === 'Lunas'
+        ? 0
+        : isCashPaymentMethod(booking.paymentMethod)
+          ? booking.remainingRaw
+          : paymentTotals.remaining;
       const paymentMethod = isCashPaymentMethod(booking.paymentMethod)
         ? 'Cash'
         : 'Pembayaran Online';
@@ -203,7 +224,8 @@ export default function BookingActions({ booking, onRefresh }: Props) {
       y += 14;
       const paymentRows = [
         ['Total harga', amount(booking.priceRaw)],
-        [`DP ${booking.dpPercentage ?? 50}%`, amount(booking.dpRaw)],
+        [`DP terbayar (${booking.dpPercentage ?? 50}%)`, amount(dpPaidAmount)],
+        ['Pelunasan terbayar', amount(settlementPaidAmount)],
         ['Sisa pembayaran', amount(remainingAmount)],
       ];
       paymentRows.forEach(([label, value], index) => {
@@ -283,16 +305,21 @@ export default function BookingActions({ booking, onRefresh }: Props) {
             </button>
           </a>
 
-          {/* Download Invoice */}
-          <button
-            type="button"
-            onClick={handleDownloadInvoice}
-            disabled={isDownloadingInvoice}
-            className="flex-1 min-w-[160px] h-11 flex items-center justify-center gap-2 rounded-xl border border-[#E5E7EB] px-4 text-sm font-medium text-[#111827] hover:bg-[#F9FAFB] hover:border-[#D1D5DB] transition-all bg-white cursor-pointer"
-          >
-            {isDownloadingInvoice ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-            {isDownloadingInvoice ? 'Membuat Invoice...' : 'Download Invoice'}
-          </button>
+          {booking.bookingDetails?.subjectPricingStatus === 'admin_confirmation' ? (
+            <p className="flex-1 min-w-[160px] self-center text-center text-xs text-amber-800" role="status">
+              Invoice tersedia setelah harga final dikonfirmasi.
+            </p>
+          ) : (
+            <button
+              type="button"
+              onClick={handleDownloadInvoice}
+              disabled={isDownloadingInvoice}
+              className="flex-1 min-w-[160px] h-11 flex items-center justify-center gap-2 rounded-xl border border-[#E5E7EB] px-4 text-sm font-medium text-[#111827] hover:bg-[#F9FAFB] hover:border-[#D1D5DB] transition-all bg-white cursor-pointer"
+            >
+              {isDownloadingInvoice ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+              {isDownloadingInvoice ? 'Membuat Invoice...' : 'Download Invoice'}
+            </button>
+          )}
 
           {/* Batalkan Booking — tampil jika booking masih aktif */}
           {canCancel && (

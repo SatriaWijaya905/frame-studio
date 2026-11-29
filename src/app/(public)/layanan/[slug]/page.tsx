@@ -85,7 +85,7 @@ export default function ServiceDetailPage({
 
                 <div className="mt-10 flex flex-col gap-4 sm:flex-row">
                   <Link
-                    href="/booking"
+                    href={`/booking?service=${encodeURIComponent(service.slug)}`}
                     className="inline-flex h-[52px] items-center justify-center rounded-full bg-[#111827] px-8 text-[15px] font-medium text-white transition-all hover:bg-[#1f2937]"
                   >
                     Booking Sekarang
@@ -104,11 +104,63 @@ export default function ServiceDetailPage({
 
         <section className="w-full bg-white py-[80px]">
           <div className="mx-auto max-w-[1200px] px-6 lg:px-[40px]">
+            {service.packages && (
+              <div className="mb-12">
+                <div className="mx-auto mb-8 max-w-2xl text-center">
+                  <p className="text-[12px] font-semibold uppercase tracking-[0.2em] text-[#C98A2E]">
+                    Pilihan Paket
+                  </p>
+                  <h2 className="mt-2 text-[30px] font-bold text-[#111827]">
+                    Paket {service.title}
+                  </h2>
+                  <p className="mt-3 text-[15px] leading-[1.7] text-gray-500">
+                    Pilih hasil digital atau cetak sesuai kebutuhan Anda.
+                  </p>
+                </div>
+                <div className="grid gap-5 md:grid-cols-3">
+                  {service.packages.map((pkg) => (
+                    <article
+                      key={pkg.name}
+                      className="flex flex-col rounded-[24px] border border-[#E5E7EB] bg-white p-6 shadow-[0_4px_20px_rgba(0,0,0,0.04)]"
+                    >
+                      <h3 className="text-[19px] font-semibold text-[#111827]">{pkg.name}</h3>
+                      <p className="mt-3 text-[26px] font-bold text-[#C98A2E]">
+                        Rp{pkg.price.toLocaleString("id-ID")}
+                      </p>
+                      <ul className="mt-5 flex-1 space-y-3">
+                        {pkg.features.map((feature) => (
+                          <li key={feature} className="flex gap-2 text-[14px] leading-[1.6] text-gray-600">
+                            <span className="text-[#C98A2E]" aria-hidden="true">✓</span>
+                            <span>{feature}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </article>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="rounded-[32px] border border-[#E5E7EB] bg-[#FAFAFA] p-8 sm:p-10">
               <h2 className="text-[28px] font-bold text-[#111827]">Kenapa memilih {service.title}?</h2>
               <p className="mt-4 max-w-2xl text-[16px] leading-[1.8] text-gray-500">
                 Setiap sesi disesuaikan dengan kebutuhan Anda agar hasil akhir terasa autentik, elegan, dan sesuai dengan karakter momen yang ingin diabadikan.
               </p>
+              {service.highlights && (
+                <ul className="mt-6 grid gap-3 sm:grid-cols-3">
+                  {service.highlights.map((highlight) => (
+                    <li key={highlight} className="rounded-[16px] bg-white p-4 text-[14px] leading-[1.65] text-gray-600">
+                      {highlight}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {service.backgroundOptions && service.photoSizes && (
+                <div className="mt-6 flex flex-col gap-3 text-[14px] text-gray-600 sm:flex-row sm:gap-8">
+                  <p><span className="font-semibold text-[#111827]">Background:</span> {service.backgroundOptions.join(", ")}</p>
+                  <p><span className="font-semibold text-[#111827]">Ukuran:</span> {service.photoSizes.join(", ")}</p>
+                </div>
+              )}
               <div className="mt-8 flex justify-end">
                 <Link
                   href="/layanan"

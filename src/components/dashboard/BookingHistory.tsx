@@ -3,9 +3,10 @@
 import React from 'react';
 import { motion } from 'framer-motion';
 import Link from 'next/link';
+import type { Booking } from '@/utils/bookingMapper';
 
 interface Props {
-  bookings?: any[];
+  bookings?: Booking[];
 }
 
 const STATUS_BADGE_CLASSES: Record<string, string> = {

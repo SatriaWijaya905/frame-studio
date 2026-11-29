@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { CalendarDays, Mail, MessageSquare, Phone, ShieldAlert } from 'lucide-react';
+import { parseSpecialServiceDisplay } from '@/services/contactMessageService';
 
 const STATUSES = ['Baru', 'Dibaca', 'Dibalas'] as const;
 type MessageStatus = typeof STATUSES[number];
@@ -113,7 +114,9 @@ export default function AdminContactMessagesPage() {
                   <tr><td colSpan={4} className="px-6 py-10 text-center text-gray-500">Memuat pesan masuk...</td></tr>
                 ) : messages.length === 0 ? (
                   <tr><td colSpan={4} className="px-6 py-10 text-center text-gray-500">Belum ada pesan masuk.</td></tr>
-                ) : messages.map((message) => (
+                ) : messages.map((message) => {
+                  const serviceInfo = parseSpecialServiceDisplay(message.service);
+                  return (
                   <tr
                     key={message.id}
                     onClick={() => setSelectedMessage(message)}
@@ -123,7 +126,20 @@ export default function AdminContactMessagesPage() {
                       <p className="font-semibold text-gray-900">{message.name}</p>
                       <p className="mt-1 text-xs text-gray-500">{message.email}</p>
                     </td>
-                    <td className="px-6 py-4 text-gray-600">{message.service || '-'}</td>
+                    <td className="px-6 py-4 text-gray-600">
+                      {serviceInfo.isSpecial ? (
+                        <div className="space-y-1">
+                          <span className="inline-flex items-center rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#8A6D1B]">
+                            {serviceInfo.label}
+                          </span>
+                          {serviceInfo.detail && (
+                            <p className="text-xs font-medium text-gray-700">{serviceInfo.detail}</p>
+                          )}
+                        </div>
+                      ) : (
+                        serviceInfo.label
+                      )}
+                    </td>
                     <td className="px-6 py-4 text-gray-500">{formatDate(message.created_at, true)}</td>
                     <td className="px-6 py-4" onClick={(event) => event.stopPropagation()}>
                       <select
@@ -136,7 +152,8 @@ export default function AdminContactMessagesPage() {
                       </select>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -158,7 +175,25 @@ export default function AdminContactMessagesPage() {
                 <p className="flex items-center gap-3 text-gray-600"><Mail className="h-4 w-4 text-[#D4AF37]" />{selectedMessage.email}</p>
                 <p className="flex items-center gap-3 text-gray-600"><Phone className="h-4 w-4 text-[#D4AF37]" />{selectedMessage.whatsapp || '-'}</p>
                 <p className="flex items-center gap-3 text-gray-600"><CalendarDays className="h-4 w-4 text-[#D4AF37]" />Tanggal pemotretan: {formatDate(selectedMessage.shooting_date)}</p>
-                <p className="flex items-center gap-3 text-gray-600"><MessageSquare className="h-4 w-4 text-[#D4AF37]" />Layanan: {selectedMessage.service || '-'}</p>
+                <div className="flex items-start gap-3 text-gray-600">
+                  <MessageSquare className="mt-0.5 h-4 w-4 shrink-0 text-[#D4AF37]" />
+                  {(() => {
+                    const detailService = parseSpecialServiceDisplay(selectedMessage.service);
+                    return detailService.isSpecial ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>Layanan:</span>
+                        <span className="inline-flex items-center rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-2.5 py-0.5 text-xs font-semibold text-[#8A6D1B]">
+                          {detailService.label}
+                        </span>
+                        {detailService.detail && (
+                          <span className="font-medium text-gray-800">({detailService.detail})</span>
+                        )}
+                      </div>
+                    ) : (
+                      <span>Layanan: {detailService.label}</span>
+                    );
+                  })()}
+                </div>
               </div>
               <div className="rounded-xl bg-gray-50 p-4">
                 <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">Pesan</p>

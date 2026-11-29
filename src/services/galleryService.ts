@@ -909,11 +909,16 @@ export async function getAdminGalleries(): Promise<AdminGalleryListItem[]> {
       console.error("[galleryService] Gagal mengambil data booking untuk gallery admin:", bookingError.message);
     }
 
-    const bookingMap = new Map<string, any>();
+    const bookingMap = new Map<string, NonNullable<typeof bookingData>[number]>();
     (bookingData || []).forEach((booking) => bookingMap.set(booking.id, booking));
 
     const userIds = [...new Set((bookingData || []).map((booking) => booking.user_id).filter(Boolean))];
-    const profileMap = new Map<string, any>();
+    const profileMap = new Map<string, {
+      id: string;
+      full_name: string | null;
+      phone: string | null;
+      email: string | null;
+    }>();
 
     if (userIds.length > 0) {
       const { data: profileData, error: profileError } = await supabase

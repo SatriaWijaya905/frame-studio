@@ -19,33 +19,15 @@
  */
 
 import type { BookedSlotAvailabilityRow } from '@/services/bookingSlotService';
+import { parseDuration } from './bookingDuration';
+import { isStaffCapacityAvailable } from './staffCapacity';
 
-export const TOTAL_OPERATIONAL_STAFF = 6;
+export * from './staffCapacity';
+
 export const OPERATIONAL_START_HOUR = 8;  // 08:00
 export const OPERATIONAL_END_HOUR = 17;   // 17:00
 export const OPERATIONAL_START_MINUTES = OPERATIONAL_START_HOUR * 60; // 480 menit
 export const OPERATIONAL_END_MINUTES = OPERATIONAL_END_HOUR * 60;     // 1020 menit
-
-export interface StaffCapacityCheckParams {
-  date: string;                     // Format 'YYYY-MM-DD'
-  requiredStaff: number;            // Kebutuhan staf booking baru
-  existingBookings: BookedSlotAvailabilityRow[];
-}
-
-const EXACT_HOUR_PATTERN = /^\s*(\d+(?:[.,]\d+)?)\s*(?:jam|hours?|h)\s*$/i;
-
-/**
- * Mengecek apakah tanggal jatuh pada hari Minggu.
- * Konvensi JS: 0 = Minggu.
- */
-export function isSunday(dateStr: string): boolean {
-  if (!dateStr) return false;
-  const parts = dateStr.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(isNaN)) return false;
-  const [year, month, day] = parts;
-  const date = new Date(year, month - 1, day);
-  return date.getDay() === 0;
-}
 
 /**
  * Mengonversi format jam 'HH:mm' ke total menit dari 00:00.
@@ -63,42 +45,13 @@ export function parseBookingStartTime(time: string | null | undefined): number |
 
 /**
  * Mem-parsing string durasi paket menjadi angka jam.
- * Contoh: '1 Jam' -> 1, '2 Jam' -> 2, '4 Jam' -> 4.
+ * Contoh: '30 Menit' -> 0.5, '1 Jam' -> 1, '2 Jam' -> 2, '4 Jam' -> 4.
  * Default fallback = 1 jam.
  */
 export function parseBookingDurationHours(duration: string | null | undefined): number {
   if (!duration || typeof duration !== 'string') return 1;
-  const match = duration.match(EXACT_HOUR_PATTERN);
-  if (!match) return 1;
-  const hours = Number(match[1].replace(',', '.'));
-  return Number.isFinite(hours) && hours > 0 ? hours : 1;
-}
-
-/**
- * Menentukan jumlah required_staff dari sebuah booking existing.
- * Mengutamakan required_staff dari RPC; jika null/invalid, gunakan fallback:
- * - Wedding = 3
- * - Layanan lain / legacy = 1
- */
-export function getExistingBookingRequiredStaff(booking: BookedSlotAvailabilityRow): number {
-  if (typeof booking.required_staff === 'number' && booking.required_staff >= 1) {
-    return booking.required_staff;
-  }
-  if (booking.service_type === 'wedding') {
-    return 3;
-  }
-  return 1;
-}
-
-/**
- * Menghitung total required_staff seluruh booking aktif pada suatu tanggal.
- * Formula: SUM(required_staff seluruh booking aktif)
- */
-export function calculateDailyStaffUsage(existingBookings: BookedSlotAvailabilityRow[]): number {
-  if (!Array.isArray(existingBookings)) return 0;
-  return existingBookings.reduce((total, booking) => {
-    return total + getExistingBookingRequiredStaff(booking);
-  }, 0);
+  const parsed = parseDuration(duration);
+  return parsed ? parsed.hours : 1;
 }
 
 /**
@@ -109,30 +62,6 @@ export function isWithinOperatingHours(slotTime: string, durationHours: number):
   if (startMinutes === null) return false;
   const endMinutes = startMinutes + (durationHours ?? 1) * 60;
   return startMinutes >= OPERATIONAL_START_MINUTES && endMinutes <= OPERATIONAL_END_MINUTES;
-}
-
-/**
- * Fungsi Utama Availability Staf Harian:
- * Mengecek apakah total staf terpakai + staf booking baru <= 6.
- */
-export function isStaffCapacityAvailable(params: StaffCapacityCheckParams): boolean {
-  const { date, requiredStaff, existingBookings } = params;
-
-  // 1. Hari Minggu libur operasional
-  if (isSunday(date)) {
-    return false;
-  }
-
-  // 2. Kebutuhan staf harus minimal 1
-  if (!requiredStaff || requiredStaff < 1) {
-    return false;
-  }
-
-  // 3. Hitung total staf terpakai seluruh booking aktif di tanggal tersebut
-  const currentUsage = calculateDailyStaffUsage(existingBookings);
-
-  // 4. Syarat ketersediaan: currentUsage + requiredStaff <= 6
-  return (currentUsage + requiredStaff) <= TOTAL_OPERATIONAL_STAFF;
 }
 
 /**
@@ -152,21 +81,6 @@ export function isHourlySlotAvailable(
   }
 
   // Cek kapasitas staf harian
-  return isStaffCapacityAvailable({
-    date,
-    requiredStaff,
-    existingBookings,
-  });
-}
-
-/**
- * Helper ketersediaan booking harian (Wedding).
- */
-export function isDailyBookingAvailable(
-  date: string,
-  requiredStaff: number,
-  existingBookings: BookedSlotAvailabilityRow[]
-): boolean {
   return isStaffCapacityAvailable({
     date,
     requiredStaff,

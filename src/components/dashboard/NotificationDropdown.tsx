@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Bell, Check, BellRing } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
@@ -15,30 +15,33 @@ export default function NotificationDropdown() {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Fetch notifications
-  const fetchNotifications = async () => {
-    if (!user) return;
+  const loadNotifications = useCallback(async (userId: string) => {
     try {
       const { data, error } = await supabase
         .from('notifications')
         .select('*')
-        .eq('user_id', user.id)
+        .eq('user_id', userId)
         .order('created_at', { ascending: false })
         .limit(20);
 
-      if (!error && data) {
-        setNotifications(data as Notification[]);
+      if (error) {
+        console.error('Failed to fetch notifications:', error);
+        return;
       }
+      setNotifications(data as Notification[]);
     } catch (err) {
       console.error('Failed to fetch notifications:', err);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    if (user) {
-      fetchNotifications();
-    }
-  }, [user]);
+    if (!user) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadNotifications(user.id);
+    });
+    return () => { active = false; };
+  }, [user, loadNotifications]);
 
   // Handle clicking outside to close
   useEffect(() => {
@@ -115,7 +118,7 @@ export default function NotificationDropdown() {
       <button
         onClick={() => {
           setIsOpen(!isOpen);
-          if (!isOpen) fetchNotifications(); // Refresh when opening
+          if (!isOpen && user) void loadNotifications(user.id);
         }}
         className="relative flex h-10 w-10 items-center justify-center rounded-full border border-[#E5E7EB] bg-white text-[#111827] transition-all hover:bg-[#FAFAFA] hover:shadow-sm focus:outline-none"
       >

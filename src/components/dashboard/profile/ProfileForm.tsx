@@ -100,10 +100,6 @@ export default function ProfileForm() {
   };
 
   const loadProfile = async () => {
-    setIsLoading(true);
-    setError('');
-    setSuccessMessage('');
-
     const authUser = await getCurrentUser();
     if (!authUser) {
       setError('Sesi login tidak valid atau sudah berakhir.');
@@ -167,7 +163,7 @@ export default function ProfileForm() {
   const [form, setForm] = useState({ fullName: '', phone: '' });
 
   useEffect(() => {
-    void loadProfile();
+    void Promise.resolve().then(loadProfile);
   }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {

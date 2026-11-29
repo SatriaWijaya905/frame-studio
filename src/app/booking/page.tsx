@@ -1,34 +1,60 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Camera, CalendarDays, Clock, FileText, Check, User, Package,
-  Calendar, MessageSquare, AlertCircle, ArrowRight, ShieldCheck,
+  Camera, CalendarDays, Clock, FileText, Check, User, Package, IdCard,
+  Calendar, AlertCircle, ArrowRight, ShieldCheck,
   MapPin, ChevronRight, ChevronLeft, GraduationCap, Heart, Church,
-  Users, UserCircle, Briefcase, Star
+  Users, UserCircle, Briefcase, MessageSquare, ChevronDown
 } from 'lucide-react';
+import CustomServiceModal from '@/components/booking/CustomServiceModal';
+import LocationTermsModal from '@/components/booking/LocationTermsModal';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { getActivePackages } from '@/services/packageService';
-import { getBookedBookings, type BookedSlotAvailabilityRow } from '@/services/bookingSlotService';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { formatIDR, getActivePackages } from '@/services/packageService';
+import { getBookedBookings } from '@/services/bookingSlotService';
 import type { PackageOption } from '@/types/package';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { createNotification } from '@/services/notificationService';
 import Navbar from '@/components/layout/Navbar';
 import Footer from '@/components/layout/Footer';
-import { SERVICES, type ServiceItem } from '@/data/layanan';
-import { calculatePaymentBreakdown, DP_PERCENTAGE, type BookingPaymentMethod } from '@/constants/payment';
+import { SERVICES } from '@/data/layanan';
+import { DP_PERCENTAGE, type BookingPaymentMethod } from '@/constants/payment';
 import { addHours, getServiceBookingConfig, resolveBookingDuration } from '@/utils/bookingDuration';
 import {
-  isHourlySlotAvailable,
   isDailyBookingAvailable,
   isSunday,
-  isWithinOperatingHours,
-} from '@/utils/staffAvailability';
+  isStaffCapacityAvailable,
+  isValidStaffRequirement,
+  resolveStaffRequirement,
+} from '@/utils/staffCapacity';
+import {
+  getOperatingHoursForDate,
+  getOperatingTimeSlots,
+  isWithinOperatingWindow,
+  parseOperatingHours,
+  type OperatingDay,
+} from '@/utils/operatingHours';
+import { hasBookingTimeConflict } from '@/utils/bookingTimeAvailability';
+import { getPackageSubjectLimit, getSubjectLabel } from '@/utils/packageDetails';
+import {
+  calculateBookingPrice,
+  getAvailableBookingAddons,
+  resolveBookingAddons,
+  resolveSubjectPricing,
+} from '@/utils/bookingPricing';
+import { ADDITIONAL_PERSON_PRICE, CONSULTATION_ADDONS } from '@/data/bookingAddons';
+import {
+  createLocationSelectionState,
+  reduceLocationSelection,
+  requiresLocationTerms,
+  SERVICE_LOCATION_OPTIONS,
+  type LocationSelectionAction,
+} from '@/utils/bookingLocationSelection';
 import {
   buildHomeServiceLocationNote,
   getHomeServiceDistanceFromCoords,
@@ -52,19 +78,6 @@ const TIME_SLOTS = [
 const STUDIO_ADDRESS = 'Jl. Tanimbar No. 22, Kasin, Kec. Klojen, Kota Malang, Jawa Timur 65117';
 const STUDIO_MAPS_URL = 'https://www.google.com/maps/dir//SMK+Negeri+4+Kota+Malang,+Jl.+Tanimbar+No.22,+Kasin,+Kec.+Klojen,+Kota+Malang,+Jawa+Timur+65117/@-7.9512781,112.6317837,15z/data=!3m1!4b1!4m8!4m7!1m0!1m5!1m1!1s0x2dd6281b75ea5485:0x90fd5c6fcedf6acf!2m2!1d112.6273107!2d-7.9898343?entry=ttu';
 
-// ── Pilihan lokasi berdasarkan slug layanan ───────────────────────────────────
-// Diambil dari data lokasi di layanan.ts, tidak mengarang pilihan baru.
-const SERVICE_LOCATION_OPTIONS: Record<string, string[]> = {
-  'wisuda':            ['Studio', 'Outdoor'],
-  'prewedding':        ['Studio', 'Outdoor'],
-  'wedding':           ['Venue pilihan Anda'],
-  'keluarga':          ['Studio', 'Outdoor'],
-  'personal-branding': ['Studio', 'Outdoor'],
-  'produk-umkm':       ['Studio'],
-  'korporat':          ['Studio', 'Kantor'],
-  'event':             ['Lokasi Acara'],
-};
-
 // ── Icon map untuk layanan ────────────────────────────────────────────────────
 const SERVICE_ICON_MAP: Record<string, React.ElementType> = {
   'wisuda':            GraduationCap,
@@ -73,6 +86,7 @@ const SERVICE_ICON_MAP: Record<string, React.ElementType> = {
   'keluarga':          Users,
   'personal-branding': UserCircle,
   'produk-umkm':       Package,
+  'pas-foto':          IdCard,
   'korporat':          Briefcase,
   'event':             CalendarDays,
 };
@@ -98,27 +112,36 @@ function formatTanggalIndonesia(dateStr: string): string {
   return `${parseInt(d)} ${bulan[parseInt(m) - 1]} ${y}`;
 }
 
-function getAvailabilityDuration(row: BookedSlotAvailabilityRow) {
-  const service = SERVICES.find((item) => item.slug === row.service_type);
-  if (!service) return null;
-  return resolveBookingDuration(service, { duration: row.package_duration });
-}
-
-
-
 // ── Component ─────────────────────────────────────────────────────────────────
-export default function BookingPage() {
+function BookingContent() {
   const router = useRouter();
-  const { user, isLoggedIn, isLoading: authLoading } = useAuth();
+  const searchParams = useSearchParams();
+  const paramService = searchParams.get('service') || '';
+  const paramPackage = searchParams.get('package') || '';
+  const bookingQuery = searchParams.toString();
+  const bookingRedirect = bookingQuery ? `/booking?${bookingQuery}` : '/booking';
+  const loginUrl = `/login?redirect=${encodeURIComponent(bookingRedirect)}`;
+  const { isLoggedIn, isLoading: authLoading } = useAuth();
 
   // ── State: navigation ────────────────────────────────────────────────────────
   const [currentStep, setCurrentStep] = useState(1);
 
   // ── State: data ──────────────────────────────────────────────────────────────
   const [packages, setPackages] = useState<PackageOption[]>([]);
-  const [selectedService, setSelectedService] = useState<string>(''); // slug
-  const [selectedPackage, setSelectedPackage] = useState<string>('');
-  const [selectedLocation, setSelectedLocation] = useState<string>('');
+  const [selectedService, setSelectedService] = useState<string>(() => {
+    return SERVICES.some((s) => s.slug === paramService) ? paramService : '';
+  });
+  const [selectedPackage, setSelectedPackage] = useState<string>(paramPackage);
+  const [subjectCount, setSubjectCount] = useState(1);
+  const [selectedAddonQuantities, setSelectedAddonQuantities] = useState<Record<string, number>>({});
+  const [expandedPackageId, setExpandedPackageId] = useState<string | null>(null);
+  const [locationSelection, setLocationSelection] = useState(() =>
+    createLocationSelectionState(),
+  );
+  const selectedLocation = locationSelection.selectedLocation;
+  const dispatchLocationSelection = (action: LocationSelectionAction) => {
+    setLocationSelection((previous) => reduceLocationSelection(previous, action));
+  };
   const [locationDetails, setLocationDetails] = useState({
     locationName: '',
     locationAddress: '',
@@ -131,6 +154,7 @@ export default function BookingPage() {
   const [homeServiceNote, setHomeServiceNote] = useState<string>('');
   const [homeServiceCoords, setHomeServiceCoords] = useState<{ lat: number; lon: number } | null>(null);
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
+  const [locationPickerVersion, setLocationPickerVersion] = useState(0);
   const [distanceResult, setDistanceResult] = useState<{
     distanceKm: number;
     isWithinRadius: boolean;
@@ -150,21 +174,19 @@ export default function BookingPage() {
     setDistanceError(null);
   };
 
-  useEffect(() => {
-    if (cashLocationOption !== 'Home Service') {
-      setHomeServiceCoords(null);
-      setDistanceResult(null);
-      setDistanceError(null);
-    }
-  }, [cashLocationOption]);
+  const clearHomeServiceLocation = () => {
+    setHomeServiceCoords(null);
+    setDistanceResult(null);
+    setDistanceError(null);
+  };
 
-  useEffect(() => {
-    if (paymentMethod !== 'Cash') {
-      setHomeServiceCoords(null);
-      setDistanceResult(null);
-      setDistanceError(null);
+  const applyLocationChoice = (location: string) => {
+    if (!requiresLocationTerms(location)) {
+      setLocationDetails({ locationName: '', locationAddress: '', locationNote: '' });
     }
-  }, [paymentMethod]);
+    setCashLocationOption('Bayar di Studio');
+    clearHomeServiceLocation();
+  };
   const [formData, setFormData] = useState({
     name: '', email: '', whatsapp: '', date: '', notes: '',
   });
@@ -178,19 +200,92 @@ export default function BookingPage() {
   const [isCheckingAvailability, setIsCheckingAvailability] = useState(false);
   const [isDateUnavailable, setIsDateUnavailable] = useState(false);
   const [availabilityError, setAvailabilityError] = useState<string | null>(null);
+  const [operatingHours, setOperatingHours] = useState<OperatingDay[]>([]);
+  const [isOperatingHoursLoading, setIsOperatingHoursLoading] = useState(true);
+  const [isCustomServiceModalOpen, setIsCustomServiceModalOpen] = useState(false);
+  const [addonConsultationPrefill, setAddonConsultationPrefill] = useState<{
+    customServiceType: string;
+    description: string;
+  }>();
 
-  const selectedServiceData: ServiceItem | undefined = SERVICES.find((s) => s.slug === selectedService);
-  const selectedPkg: PackageOption | undefined = packages.find((p) => p.id === selectedPackage);
-  const selectedDuration = selectedServiceData
-    ? resolveBookingDuration(selectedServiceData, selectedPkg)
+  const selectedServiceData = useMemo(
+    () => SERVICES.find((service) => service.slug === selectedService),
+    [selectedService],
+  );
+  const selectedPkg = useMemo(
+    () => packages.find((pkg) => pkg.id === selectedPackage),
+    [packages, selectedPackage],
+  );
+  const selectedDuration = useMemo(
+    () => selectedServiceData ? resolveBookingDuration(selectedServiceData, selectedPkg) : null,
+    [selectedServiceData, selectedPkg],
+  );
+  const subjectLabel = getSubjectLabel(selectedService);
+  const subjectLimit = selectedPkg
+    ? getPackageSubjectLimit(selectedPkg.features, selectedService)
     : null;
+  const availableAddons = useMemo(
+    () => getAvailableBookingAddons(
+      selectedService,
+      selectedPackage,
+      selectedPkg?.features ?? [],
+    ).filter((addon) => addon.pricingMode !== 'per_extra_subject'),
+    [selectedService, selectedPackage, selectedPkg],
+  );
+  const availableConsultationAddons = useMemo(
+    () => CONSULTATION_ADDONS.filter(
+      (addon) => addon.isActive && addon.serviceSlugs.includes(selectedService),
+    ),
+    [selectedService],
+  );
+  const addonSelections = Object.entries(selectedAddonQuantities).map(([id, quantity]) => ({
+    id,
+    quantity,
+  }));
+  const addonPrice = resolveBookingAddons(selectedService, selectedPackage, addonSelections, {
+    packageFeatures: selectedPkg?.features ?? [],
+    subjectCount,
+  });
+  const subjectPricingResult = resolveSubjectPricing(
+    selectedService,
+    selectedPackage,
+    selectedPkg?.features ?? [],
+    subjectCount,
+  );
+  const subjectPricing = subjectPricingResult.ok ? subjectPricingResult.pricing : null;
+  const bookingPrice = selectedPkg && addonPrice.ok
+    ? calculateBookingPrice(selectedPkg.priceRaw, addonPrice.subtotal)
+    : null;
+
+  const isWisudaBasic = selectedService === 'wisuda' && selectedPkg?.name === 'Basic';
+  const activeSteps = selectedService === 'wedding'
+    ? STEPS.map((step, index) => index === 2
+      ? { ...step, title: 'Venue', desc: 'Informasi lokasi acara' }
+      : index === 3
+        ? { ...step, title: 'Paket', desc: 'Pilih paket harga' }
+        : step)
+    : STEPS;
+  const selectedOperatingDay = formData.date
+    ? getOperatingHoursForDate(formData.date, operatingHours)
+    : null;
+  const visibleTimeSlots = selectedLocation === 'Studio' &&
+    selectedOperatingDay &&
+    selectedDuration?.unit === 'hour'
+    ? getOperatingTimeSlots(
+      selectedDuration.value,
+      selectedOperatingDay,
+      isWisudaBasic || selectedService === 'pas-foto'
+        ? selectedDuration.minutes
+        : undefined,
+    )
+    : TIME_SLOTS;
 
   // ── Redirect jika belum login ─────────────────────────────────────────────
   useEffect(() => {
     if (!authLoading && !isLoggedIn) {
-      router.push('/login?redirect=/booking');
+      router.push(loginUrl);
     }
-  }, [authLoading, isLoggedIn, router]);
+  }, [authLoading, isLoggedIn, loginUrl, router]);
 
   // ── Auto-fill profil customer ─────────────────────────────────────────────
   useEffect(() => {
@@ -229,9 +324,38 @@ export default function BookingPage() {
   // ── Load paket dari Supabase ──────────────────────────────────────────────
   useEffect(() => {
     let mounted = true;
-    getActivePackages().then((data) => {
-      if (mounted) setPackages(data);
+    getActivePackages(selectedService || undefined).then((data) => {
+      if (mounted) {
+        setPackages(data);
+        if (paramPackage) {
+          const matched = data.find((p) => p.id === paramPackage);
+          if (matched) {
+            setSelectedPackage(matched.id);
+          }
+        }
+      }
     });
+
+    return () => { mounted = false; };
+  }, [selectedService, paramPackage]);
+
+  useEffect(() => {
+    let mounted = true;
+    supabase
+      .from('website_settings')
+      .select('operating_hours')
+      .eq('is_singleton', true)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (!mounted) return;
+        if (error || !data) {
+          console.error('Gagal memuat jam operasional studio:', error);
+          setAvailabilityError('Jam operasional studio tidak dapat dimuat.');
+        } else {
+          setOperatingHours(parseOperatingHours(data.operating_hours));
+        }
+        setIsOperatingHoursLoading(false);
+      });
     return () => { mounted = false; };
   }, []);
 
@@ -244,10 +368,14 @@ export default function BookingPage() {
       .from('service_staff_requirements')
       .select('service_type, package_id, required_staff')
       .then(({ data, error }) => {
-        if (!error && data && mounted) {
+        if (error) {
+          console.error('Gagal memuat kebutuhan staf layanan:', error);
+          return;
+        }
+        if (data && mounted) {
           const map: Record<string, number> = {};
           data.forEach((item) => {
-            if (item.service_type && item.package_id) {
+            if (item.service_type && item.package_id && isValidStaffRequirement(item.required_staff)) {
               map[`${item.service_type}_${item.package_id}`] = item.required_staff;
             }
           });
@@ -260,52 +388,45 @@ export default function BookingPage() {
   }, []);
 
   const resolveRequiredStaff = useCallback(
-    async (serviceSlug: string, packageId: string): Promise<number> => {
-      if (!serviceSlug || !packageId) return serviceSlug === 'wedding' ? 3 : 1;
+    async (serviceSlug: string, packageId: string): Promise<number | null> => {
+      if (!serviceSlug || !packageId) return null;
       const cached = staffRequirements[`${serviceSlug}_${packageId}`];
-      if (typeof cached === 'number') return cached;
+      if (isValidStaffRequirement(cached)) return cached;
 
       try {
-        const { data } = await supabase
+        const { data, error } = await supabase
           .from('service_staff_requirements')
           .select('required_staff')
           .eq('service_type', serviceSlug)
           .eq('package_id', packageId)
           .maybeSingle();
 
-        if (typeof data?.required_staff === 'number') {
-          setStaffRequirements((prev) => ({
-            ...prev,
-            [`${serviceSlug}_${packageId}`]: data.required_staff,
-          }));
-          return data.required_staff;
+        if (error) {
+          console.error('Gagal mengambil kebutuhan staf layanan:', error);
         }
+        const resolution = resolveStaffRequirement(
+          serviceSlug,
+          data?.required_staff,
+          error,
+        );
+        if (resolution.requiredStaff !== null) {
+          if (resolution.source === 'database') {
+            setStaffRequirements((prev) => ({
+              ...prev,
+              [`${serviceSlug}_${packageId}`]: resolution.requiredStaff,
+            }));
+          }
+          return resolution.requiredStaff;
+        }
+        console.error('Kebutuhan staf layanan tidak dapat dipastikan:', resolution.reason);
+        return null;
       } catch (err) {
         console.error('Error fetching staff requirement:', err);
+        return resolveStaffRequirement(serviceSlug, null, err).requiredStaff;
       }
-
-      return serviceSlug === 'wedding' ? 3 : 1;
     },
     [staffRequirements]
   );
-
-  // ── Reset lokasi saat layanan berubah ─────────────────────────────────────
-  useEffect(() => {
-    const options = SERVICE_LOCATION_OPTIONS[selectedService] || [];
-    // Auto-select jika hanya satu pilihan
-    if (options.length === 1) {
-      setSelectedLocation(options[0]);
-    } else {
-      setSelectedLocation('');
-      setLocationDetails({ locationName: '', locationAddress: '', locationNote: '' });
-    }
-  }, [selectedService]);
-
-  useEffect(() => {
-    if (!['Outdoor', 'Venue pilihan Anda', 'Kantor', 'Lokasi Acara'].includes(selectedLocation)) {
-      setLocationDetails({ locationName: '', locationAddress: '', locationNote: '' });
-    }
-  }, [selectedLocation]);
 
   // ── Availability checking ─────────────────────────────────────────────────
   const refreshSlotAvailability = useCallback(async (date: string) => {
@@ -315,6 +436,14 @@ export default function BookingPage() {
       setAvailabilityError(null);
       return {} as Record<string, 'Tersedia' | 'Sudah dipesan'>;
     }
+
+    if (selectedLocation === 'Outdoor') {
+      setSlotAvailability({});
+      setIsDateUnavailable(false);
+      setAvailabilityError(null);
+      return {} as Record<string, 'Tersedia' | 'Sudah dipesan'>;
+    }
+
     setIsCheckingAvailability(true);
     setAvailabilityError(null);
     try {
@@ -322,7 +451,7 @@ export default function BookingPage() {
         setSlotAvailability({});
         setIsDateUnavailable(true);
         setSelectedTime('');
-        setAvailabilityError('Studio tidak beroperasi pada hari Minggu.');
+        setAvailabilityError('Tidak ada staf operasional pada hari Minggu.');
         return {} as Record<string, 'Tersedia' | 'Sudah dipesan'>;
       }
 
@@ -337,6 +466,13 @@ export default function BookingPage() {
       }
 
       const requiredStaff = await resolveRequiredStaff(selectedService, selectedPackage);
+      if (requiredStaff === null) {
+        setSlotAvailability({});
+        setIsDateUnavailable(true);
+        setSelectedTime('');
+        setAvailabilityError('Kebutuhan staf layanan tidak dapat dipastikan. Silakan coba lagi.');
+        return {} as Record<string, 'Tersedia' | 'Sudah dipesan'>;
+      }
 
       if (serviceConfig.unit === 'day') {
         const isDailyAvailable = isDailyBookingAvailable(date, requiredStaff, bookedBookings);
@@ -350,18 +486,43 @@ export default function BookingPage() {
       }
 
       const durationHours = selectedDuration?.unit === 'hour' ? selectedDuration.value : 1;
-      const next = TIME_SLOTS.reduce((acc, slot) => {
-        if (!isWithinOperatingHours(slot, durationHours)) {
+      const durationMinutes = selectedDuration?.unit === 'hour' ? selectedDuration.minutes : 60;
+      const operatingDay = selectedLocation === 'Studio'
+        ? getOperatingHoursForDate(date, operatingHours)
+        : null;
+      if (selectedLocation === 'Studio' && !operatingDay) {
+        setSlotAvailability({});
+        setIsDateUnavailable(true);
+        setSelectedTime('');
+        setAvailabilityError(isOperatingHoursLoading
+          ? 'Memuat jam operasional studio...'
+          : 'Jam operasional studio untuk tanggal ini belum dikonfigurasi.');
+        return {} as Record<string, 'Tersedia' | 'Sudah dipesan'>;
+      }
+
+      const timeSlots = operatingDay
+        ? getOperatingTimeSlots(
+          durationHours,
+          operatingDay,
+          (isWisudaBasic || selectedService === 'pas-foto') && selectedDuration?.unit === 'hour'
+            ? selectedDuration.minutes
+            : undefined,
+        )
+        : TIME_SLOTS;
+      const next = timeSlots.reduce((acc, slot) => {
+        if (operatingDay && !isWithinOperatingWindow(slot, durationHours, operatingDay)) {
           acc[slot] = 'Di luar jam operasional';
           return acc;
         }
-        const available = isHourlySlotAvailable(
+        const capacityAvailable = isStaffCapacityAvailable({
           date,
-          slot,
-          durationHours,
           requiredStaff,
-          bookedBookings
-        );
+          existingBookings: bookedBookings,
+        });
+        const mustCheckTimeConflict = isWisudaBasic || selectedService === 'pas-foto';
+        const timeAvailable = !mustCheckTimeConflict ||
+          !hasBookingTimeConflict(slot, durationMinutes, bookedBookings);
+        const available = capacityAvailable && timeAvailable;
         acc[slot] = available ? 'Tersedia' : 'Sudah dipesan';
         return acc;
       }, {} as Record<string, 'Tersedia' | 'Sudah dipesan' | 'Di luar jam operasional'>);
@@ -384,24 +545,21 @@ export default function BookingPage() {
       setIsCheckingAvailability(false);
     }
   }, [
-    selectedDuration?.unit,
-    selectedDuration?.value,
+    selectedDuration,
     selectedServiceData,
     selectedService,
     selectedPackage,
     resolveRequiredStaff,
+    selectedLocation,
+    isWisudaBasic,
+    operatingHours,
+    isOperatingHoursLoading,
   ]);
 
   useEffect(() => {
-    if (!formData.date) {
-      setSlotAvailability({});
-      setIsDateUnavailable(false);
-      setAvailabilityError(null);
-      setSelectedTime((cur) => (cur ? '' : cur));
-      return;
-    }
-    refreshSlotAvailability(formData.date);
-  }, [formData.date, refreshSlotAvailability]);
+    if (!formData.date) return;
+    void Promise.resolve().then(() => refreshSlotAvailability(formData.date));
+  }, [formData.date, refreshSlotAvailability, operatingHours, selectedLocation]);
 
   // ── Loading state (cek auth) ──────────────────────────────────────────────
   if (authLoading || (!isLoggedIn && !authLoading)) {
@@ -416,15 +574,17 @@ export default function BookingPage() {
   }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
-  const generateBookingCode = () => {
-    const today = new Date();
-    const y = today.getFullYear();
-    const m = String(today.getMonth() + 1).padStart(2, '0');
-    const d = String(today.getDate()).padStart(2, '0');
-    return `BK-${y}${m}${d}-${Math.floor(1000 + Math.random() * 9000)}`;
-  };
-
   const locationOptions = SERVICE_LOCATION_OPTIONS[selectedService] || [];
+  const handleLocationChoice = (location: string) => {
+    if (location === selectedLocation) return;
+    dispatchLocationSelection({ type: 'request', location });
+    if (!requiresLocationTerms(location)) applyLocationChoice(location);
+  };
+  const handleAcceptLocationTerms = () => {
+    const pendingLocation = locationSelection.pendingLocation;
+    dispatchLocationSelection({ type: 'accept' });
+    if (pendingLocation) applyLocationChoice(pendingLocation);
+  };
   const requiresLocationDetails = (serviceSlug: string, locationValue: string): boolean => {
     if (!serviceSlug || !locationValue) return false;
     return ['Outdoor', 'Venue pilihan Anda', 'Kantor', 'Lokasi Acara'].includes(locationValue);
@@ -458,9 +618,49 @@ export default function BookingPage() {
         if (!selectedService) { setStepError('Silakan pilih jenis layanan fotografi.'); return false; }
         return true;
       case 3:
+        if (selectedService === 'wedding') {
+          if (!selectedLocation) { setStepError('Venue Wedding wajib tersedia.'); return false; }
+          if (!locationDetails.locationName.trim()) {
+            setStepError('Nama venue wajib diisi.');
+            return false;
+          }
+          if (!locationDetails.locationAddress.trim()) {
+            setStepError('Alamat venue wajib diisi.');
+            return false;
+          }
+          return true;
+        }
         if (!selectedPackage) { setStepError('Silakan pilih paket fotografi.'); return false; }
+        if (!Number.isSafeInteger(subjectCount) || subjectCount < 1) {
+          setStepError(`Jumlah ${subjectLabel.toLowerCase()} harus berupa bilangan bulat minimal 1.`);
+          return false;
+        }
+        if (!subjectPricingResult.ok) {
+          setStepError(subjectPricingResult.error);
+          return false;
+        }
+        if (!addonPrice.ok) {
+          setStepError(addonPrice.error);
+          return false;
+        }
         return true;
       case 4:
+        if (selectedService === 'wedding') {
+          if (!selectedPackage) { setStepError('Silakan pilih paket Wedding.'); return false; }
+          if (!Number.isSafeInteger(subjectCount) || subjectCount < 1) {
+            setStepError(`Jumlah ${subjectLabel.toLowerCase()} harus berupa bilangan bulat minimal 1.`);
+            return false;
+          }
+          if (!subjectPricingResult.ok) {
+            setStepError(subjectPricingResult.error);
+            return false;
+          }
+          if (!addonPrice.ok) {
+            setStepError(addonPrice.error);
+            return false;
+          }
+          return true;
+        }
         if (!selectedLocation) { setStepError('Silakan pilih lokasi pemotretan.'); return false; }
         if (requiresLocationDetails(selectedService, selectedLocation)) {
           if (!locationDetails.locationName.trim()) {
@@ -475,8 +675,8 @@ export default function BookingPage() {
         return true;
       case 5:
         if (!formData.date) { setStepError('Silakan pilih tanggal pemotretan.'); return false; }
-        if (isSunday(formData.date)) {
-          setStepError('Studio tidak beroperasi pada hari Minggu. Silakan pilih hari lain.');
+        if (selectedLocation !== 'Outdoor' && isSunday(formData.date)) {
+          setStepError('Tidak ada staf operasional pada hari Minggu. Silakan pilih hari lain.');
           return false;
         }
         if (!selectedDuration) {
@@ -488,6 +688,7 @@ export default function BookingPage() {
           return true;
         }
         if (!selectedTime) { setStepError('Silakan pilih jam pemotretan.'); return false; }
+        if (selectedLocation === 'Outdoor') return true;
         if (slotAvailability[selectedTime] !== 'Tersedia') {
           setStepError(
             slotAvailability[selectedTime] === 'Di luar jam operasional'
@@ -521,7 +722,7 @@ export default function BookingPage() {
     const { data: { user: authUser } } = await supabase.auth.getUser();
     if (!authUser?.id) {
       setError('Anda harus login terlebih dahulu.');
-      router.push('/login?redirect=/booking');
+      router.push(loginUrl);
       return;
     }
 
@@ -541,6 +742,12 @@ export default function BookingPage() {
     }
 
     if (paymentMethod === 'Cash' && cashLocationOption === 'Home Service') {
+      if (selectedLocation !== 'Studio' || selectedService === 'wedding' || selectedService === 'pas-foto') {
+        setError(selectedService === 'pas-foto'
+          ? 'Layanan Pas Foto hanya tersedia di studio.'
+          : 'Pilihan Home Service hanya tersedia untuk sesi di studio.');
+        return;
+      }
       if (!homeServiceAddress.trim()) {
         setError('Alamat rumah wajib diisi untuk layanan Home Service.');
         return;
@@ -557,80 +764,15 @@ export default function BookingPage() {
 
     setIsLoading(true);
     try {
-      // Final availability check
-      let bookedBookings: BookedSlotAvailabilityRow[] = [];
-      try {
-        bookedBookings = await getBookedBookings(formData.date);
-      } catch (err: unknown) {
-        const e = err as { message?: string; code?: string };
-        console.error('BOOKING AVAILABILITY ERROR', e);
-        setError('Booking gagal disimpan. Silakan coba lagi.');
-        setIsLoading(false);
-        return;
-      }
-
-      if (!selectedDuration) {
-        setError('Durasi layanan belum dikonfigurasi untuk paket ini.');
-        setCurrentStep(5);
-        setIsLoading(false);
-        return;
-      }
-
-      const serviceConfig = getServiceBookingConfig(selectedServiceData!);
-      if (!serviceConfig) {
-        setError('Pola booking layanan ini belum dikonfigurasi.');
-        setCurrentStep(5);
-        setIsLoading(false);
-        return;
-      }
-      // Ambil required_staff aktual booking baru dari database
-      const newBookingRequiredStaff = await resolveRequiredStaff(selectedService, selectedPackage);
-
-      let isConflict = false;
-      if (selectedDuration.unit === 'day') {
-        const isDailyAvailable = isDailyBookingAvailable(
-          formData.date,
-          newBookingRequiredStaff,
-          bookedBookings
-        );
-        isConflict = !isDailyAvailable;
-      } else {
-        const isHourlyAvailable = isHourlySlotAvailable(
-          formData.date,
-          selectedTime,
-          selectedDuration.value,
-          newBookingRequiredStaff,
-          bookedBookings
-        );
-        isConflict = !isHourlyAvailable;
-      }
-
-      if (isConflict) {
-        setError(selectedDuration.unit === 'hour'
-          ? 'Kapasitas staf pada rentang waktu tersebut baru saja penuh. Silakan pilih waktu lain.'
-          : 'Kapasitas staf untuk tanggal tersebut baru saja penuh. Silakan pilih tanggal lain.');
-        await refreshSlotAvailability(formData.date);
-        setCurrentStep(5); // kembali ke step jadwal
-        setIsLoading(false);
-        return;
-      }
-
-      const booking_code = generateBookingCode();
-      const total_price = selectedPkg.priceRaw;
-      const { dpAmount, remainingAmount } = calculatePaymentBreakdown(total_price);
-      const paymentDeadline = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-
       let finalLocationType = selectedLocation;
       let finalLocationName = safeLocationName;
       let finalLocationAddress = safeLocationAddress;
       let finalLocationNote = safeLocationNote;
 
-      if (paymentMethod === 'Cash') {
+      if (paymentMethod === 'Cash' && selectedLocation === 'Studio' && selectedService !== 'wedding') {
         if (cashLocationOption === 'Bayar di Studio') {
-          finalLocationType = 'Bayar di Studio';
-          finalLocationName = safeLocationName || 'Frame Studio';
+          finalLocationName = 'Frame Studio';
           finalLocationAddress = STUDIO_ADDRESS;
-          finalLocationNote = safeLocationNote;
         } else if (cashLocationOption === 'Home Service' && homeServiceCoords && distanceResult) {
           finalLocationType = 'Home Service';
           finalLocationName = 'Rumah Customer';
@@ -646,9 +788,19 @@ export default function BookingPage() {
         }
       }
 
-      const bookingPayload = {
-        booking_code,
-        user_id: authUser.id,
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        setError('Sesi login berakhir. Silakan login kembali.');
+        return;
+      }
+
+      const response = await fetch('/api/bookings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
         customer_name: formData.name.trim(),
         email: formData.email.trim(),
         phone: formData.whatsapp.trim(),
@@ -659,45 +811,32 @@ export default function BookingPage() {
         location_address: finalLocationAddress,
         location_note: finalLocationNote,
         booking_date: formData.date,
-        booking_time: selectedDuration.unit === 'hour' ? selectedTime : null,
-        total_price,
+        booking_time: selectedDuration?.unit === 'hour' ? selectedTime : null,
         payment_method: paymentMethod,
-        dp_percentage: DP_PERCENTAGE,
-        dp_amount: dpAmount,
-        remaining_amount: remainingAmount,
-        booking_status: 'Menunggu',
-        payment_status: 'Belum Bayar',
-        notes: formData.notes.trim() || null,
-        payment_deadline: paymentDeadline,
-      };
+        notes: formData.notes.trim(),
+        subject_count: subjectCount,
+        addon_selections: addonSelections,
+        }),
+      });
 
-      const { data: bookingData, error: insertError } = await supabase
-        .from('bookings')
-        .insert(bookingPayload)
-        .select('id')
-        .single();
-
-      if (insertError) {
-        console.error('BOOKING INSERT ERROR CODE:', insertError?.code);
-        console.error('BOOKING INSERT ERROR MESSAGE:', insertError?.message);
-        console.error('BOOKING INSERT ERROR DETAILS:', insertError?.details);
-        console.error('BOOKING INSERT ERROR HINT:', insertError?.hint);
-        setError('Booking gagal disimpan. Silakan coba lagi.');
+      const result = await response.json();
+      if (!response.ok || !result.success || !result.bookingId) {
+        setError(result.error || 'Booking gagal disimpan. Silakan coba lagi.');
         return;
       }
 
       // Notifikasi — menyebutkan nama layanan
-      if (bookingData?.id) {
-        const notificationResult = await createNotification({
-          userId: authUser.id,
-          bookingId: bookingData.id,
-          title: 'Booking berhasil dibuat',
-          message: `Booking ${selectedServiceData?.title || 'Anda'} berhasil dibuat dan menunggu pembayaran.`,
-          type: 'booking_created',
-        });
-        if (!notificationResult.success) {
-          console.error('BOOKING NOTIFICATION ERROR', notificationResult.error);
-        }
+      const notificationResult = await createNotification({
+        userId: authUser.id,
+        bookingId: result.bookingId,
+        title: 'Booking berhasil dibuat',
+        message: selectedLocation === 'Outdoor'
+          ? `Pengajuan jadwal ${selectedServiceData?.title || ''} Anda berhasil dibuat dan menunggu persetujuan admin.`
+          : `Booking ${selectedServiceData?.title || 'Anda'} berhasil dibuat dan menunggu pembayaran.`,
+        type: 'booking_created',
+      });
+      if (!notificationResult.success) {
+        console.error('BOOKING NOTIFICATION ERROR', notificationResult.error);
       }
 
       setIsSubmitted(true);
@@ -727,12 +866,46 @@ export default function BookingPage() {
             <h2 className="text-3xl font-bold text-[#111827] mb-3 tracking-tight">Booking Berhasil Dibuat</h2>
             <p className="text-[#6B7280] mb-4 leading-relaxed">
               Booking <span className="font-bold text-[#111827]">{selectedServiceData?.title}</span> Anda telah diterima.
-              {paymentMethod === 'Cash'
-                ? (cashLocationOption === 'Home Service'
-                    ? ' Anda memilih metode Cash — Home Service. Karyawan Frame Studio akan datang ke alamat rumah Anda.'
-                    : ' Booking Anda menunggu pembayaran DP Cash di studio Frame Studio dan konfirmasi admin.')
-                : <>Segera selesaikan pembayaran dalam <span className="font-bold text-[#111827]">24 jam</span> agar slot Anda tidak dilepas.</>}
+              {subjectPricing?.status === 'admin_confirmation'
+                ? ` Jumlah ${subjectCount} ${subjectLabel.toLowerCase()} masih berupa permintaan pelanggan. Admin akan menghubungi Anda untuk mengonfirmasi total biaya. Pembayaran dan DP 50% baru tersedia setelah harga final disetujui${selectedLocation === 'Outdoor' ? ' dan jadwal outdoor disetujui' : ''}.`
+                : selectedLocation === 'Outdoor'
+                  ? ` Jadwal yang diajukan menunggu persetujuan Admin Transaksi. ${paymentMethod === 'Cash' ? 'Instruksi pembayaran DP Cash akan tersedia' : 'Pembayaran akan tersedia'} setelah jadwal disetujui; batas waktu pembayaran dimulai setelah persetujuan.`
+                  : paymentMethod === 'Cash'
+                  ? (cashLocationOption === 'Home Service'
+                      ? ' Anda memilih metode Cash — Home Service. Karyawan Frame Studio akan datang ke alamat rumah Anda.'
+                      : ' Booking Anda menunggu pembayaran DP Cash di studio Frame Studio dan konfirmasi admin.')
+                  : <>Segera selesaikan pembayaran dalam <span className="font-bold text-[#111827]">24 jam</span> agar slot Anda tidak dilepas.</>}
             </p>
+
+            {selectedPkg && bookingPrice && subjectPricing && (
+              <div className="mb-6 rounded-[14px] border border-[#E5E7EB] bg-[#FAFAF9] p-4 text-left text-sm">
+                <p className="flex justify-between gap-2 text-[#4B5563]">
+                  <span>Orang tambahan ({subjectPricing.extraCount} × {formatIDR(ADDITIONAL_PERSON_PRICE)} per orang)</span>
+                  <span className="font-semibold text-[#111827]">{formatIDR(subjectPricing.extraSubtotal)}</span>
+                </p>
+                <p className="mt-2 flex justify-between gap-2 border-t border-[#E5E7EB] pt-2 font-bold text-[#111827]">
+                  <span>Total booking</span>
+                  <span>{formatIDR(bookingPrice.totalAmount)}</span>
+                </p>
+                <p className="mt-1 flex justify-between gap-2 text-[#4B5563]">
+                  <span>DP 50%</span>
+                  <span>{formatIDR(bookingPrice.dpAmount)}</span>
+                </p>
+                <p className="mt-1 flex justify-between gap-2 text-[#4B5563]">
+                  <span>Sisa pembayaran</span>
+                  <span>{formatIDR(bookingPrice.remainingAmount)}</span>
+                </p>
+              </div>
+            )}
+
+            {subjectPricing?.status === 'admin_confirmation' && (
+              <div className="mb-6 rounded-[14px] border border-amber-200 bg-amber-50 p-4 text-left">
+                <p className="text-sm font-bold text-amber-900">Menunggu Konfirmasi Harga</p>
+                <p className="mt-1 text-xs leading-relaxed text-amber-900">
+                  Jumlah yang diminta tersimpan di booking. Jumlah tersebut bukan berarti gratis. Jangan membayar DP sementara; admin akan menghubungi Anda untuk menyepakati total harga.
+                </p>
+              </div>
+            )}
 
             {paymentMethod === 'Cash' && cashLocationOption === 'Home Service' ? (
               <div className="mb-6 rounded-[14px] bg-amber-50 border border-amber-200 p-4 text-left">
@@ -780,13 +953,20 @@ export default function BookingPage() {
             <div className="mb-8 rounded-[14px] bg-amber-50 border border-amber-200 px-4 py-3 flex items-start gap-2 text-left">
               <Clock className="h-4 w-4 text-amber-600 flex-shrink-0 mt-0.5" />
               <p className="text-[13px] font-medium text-amber-700 leading-snug">
-                Booking ditahan maksimal <span className="font-bold">24 jam</span> sejak booking dibuat. Setelah itu, booking dapat kedaluwarsa.
+                {subjectPricing?.status === 'admin_confirmation'
+                  ? `Batas pembayaran 24 jam dimulai setelah harga final disetujui${selectedLocation === 'Outdoor' ? ' dan jadwal outdoor disetujui' : ''}.`
+                  : selectedLocation === 'Outdoor'
+                    ? 'Batas pembayaran 24 jam dimulai setelah jadwal outdoor disetujui.'
+                    : <>Booking ditahan maksimal <span className="font-bold">24 jam</span> sejak booking dibuat. Setelah itu, booking dapat kedaluwarsa.</>}
               </p>
             </div>
             <div className="flex flex-col gap-3">
               <Link href="/dashboard/booking">
                 <Button className="w-full h-14 rounded-xl bg-[#111827] font-semibold text-white transition-all hover:bg-[#111827]/90 hover:shadow-lg">
-                  {paymentMethod === 'Cash' ? 'Lihat Detail Booking' : 'Bayar Sekarang →'}
+                  {subjectPricing?.status === 'admin_confirmation' ||
+                  selectedLocation === 'Outdoor'
+                    ? 'Lihat Detail Booking'
+                    : paymentMethod === 'Cash' ? 'Lihat Detail Booking' : 'Bayar Sekarang →'}
                 </Button>
               </Link>
               <Link href="/">
@@ -835,7 +1015,7 @@ export default function BookingPage() {
               {[
                 { icon: Clock, text: 'Konfirmasi dalam 1×24 Jam' },
                 { icon: CalendarDays, text: 'Jadwal Fleksibel' },
-                { icon: ShieldCheck, text: 'DP 50% Saat Konfirmasi' },
+                { icon: ShieldCheck, text: `DP ${DP_PERCENTAGE}% Saat Konfirmasi` },
               ].map(({ icon: Icon, text }) => (
                 <div key={text} className="flex items-center gap-2.5">
                   <Icon className="h-5 w-5 text-[#C9A227]" />
@@ -850,7 +1030,7 @@ export default function BookingPage() {
         <div className="relative -mt-10 z-30 mx-auto max-w-5xl px-4 sm:px-6">
           <div className="rounded-[20px] bg-white p-4 sm:p-6 shadow-[0_8px_30px_rgb(17,24,39,0.06)] border border-[#E5E7EB]/60 overflow-x-auto">
             <div className="flex items-center justify-between min-w-[560px] gap-1">
-              {STEPS.map((step, idx) => {
+              {activeSteps.map((step, idx) => {
                 const stepNum = idx + 1;
                 const isCompleted = currentStep > stepNum;
                 const isActive = currentStep === stepNum;
@@ -993,7 +1173,17 @@ export default function BookingPage() {
                         key={svc.slug}
                         type="button"
                         id={`service-${svc.slug}`}
-                        onClick={() => setSelectedService(svc.slug)}
+                        onClick={() => {
+                          setSelectedService(svc.slug);
+                          setSelectedPackage('');
+                          setSubjectCount(1);
+                          setSelectedAddonQuantities({});
+                          dispatchLocationSelection({ type: 'reset', location: '' });
+                          setLocationDetails({ locationName: '', locationAddress: '', locationNote: '' });
+                          setSelectedTime('');
+                          setCashLocationOption('Bayar di Studio');
+                          clearHomeServiceLocation();
+                        }}
                         className={`relative group text-left rounded-[16px] border-2 p-5 transition-all duration-300 ${
                           isSelected
                             ? 'border-[#C9A227] bg-[#C9A227]/[0.03] shadow-[0_4px_20px_rgb(201,162,39,0.12)] scale-[1.01]'
@@ -1031,6 +1221,34 @@ export default function BookingPage() {
                       </button>
                     );
                   })}
+
+                  <div
+                    id="custom-service-contact-card"
+                    className="flex h-full flex-col justify-between rounded-[16px] border border-dashed border-[#C9A227]/50 bg-[#FAF8F3]/75 p-5 transition-colors duration-300 hover:border-[#C9A227]/80"
+                  >
+                    <div>
+                      <span className="inline-flex items-center rounded-full border border-[#C9A227]/35 bg-[#C9A227]/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-[#9A7B1B]">
+                        LAYANAN KHUSUS
+                      </span>
+                      <h3 className="mt-2.5 text-[15px] font-bold text-[#111827] leading-snug">
+                        Punya kebutuhan fotografi lainnya?
+                      </h3>
+                      <p className="mt-1.5 text-[12px] text-[#6B7280] leading-relaxed">
+                        Jika layanan fotografi yang Anda butuhkan belum tersedia dalam pilihan di atas, silakan hubungi admin untuk konsultasi dan pemesanan khusus sesuai kebutuhan Anda.
+                      </p>
+                    </div>
+                    <div className="mt-4">
+                      <button
+                        type="button"
+                        id="custom-service-contact-btn"
+                        onClick={() => setIsCustomServiceModalOpen(true)}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#111827] px-4 py-2.5 text-[12px] font-semibold text-white shadow-sm transition-all duration-200 hover:bg-[#C9A227] focus:outline-none focus:ring-2 focus:ring-[#C9A227]/40"
+                      >
+                        <MessageSquare className="h-4 w-4 shrink-0" />
+                        <span>Hubungi Admin</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </motion.div>
             )}
@@ -1038,7 +1256,8 @@ export default function BookingPage() {
             {/* ════════════════════════════════════════════════════════════
                 STEP 3 — PILIH PAKET
             ════════════════════════════════════════════════════════════ */}
-            {currentStep === 3 && (
+            {((currentStep === 3 && selectedService !== 'wedding') ||
+              (currentStep === 4 && selectedService === 'wedding')) && (
               <motion.div
                 key="step3"
                 initial={{ opacity: 0, x: 40 }}
@@ -1062,18 +1281,29 @@ export default function BookingPage() {
                 <div className="grid grid-cols-1 gap-5 md:grid-cols-3 md:gap-6 xl:gap-7">
                   {packages.map((pkg) => {
                     const isSelected = selectedPackage === pkg.id;
+                    const packageSubjectLimit = getPackageSubjectLimit(
+                      pkg.features,
+                      selectedService,
+                    );
                     return (
-                      <button
-                        key={pkg.id}
-                        type="button"
-                        id={`package-${pkg.id}`}
-                        onClick={() => setSelectedPackage(pkg.id)}
-                        className={`relative group flex h-full w-full flex-col rounded-[18px] border-2 p-5 text-left transition-all duration-300 sm:p-6 lg:p-7 xl:p-8 ${
-                          isSelected
-                            ? 'border-[#C9A227] bg-[#C9A227]/[0.03] shadow-[0_8px_24px_rgba(17,24,39,0.08)] scale-[1.01]'
-                            : 'border-[#E5E7EB] bg-white hover:border-[#C9A227]/40 hover:shadow-[0_8px_24px_rgba(17,24,39,0.04)]'
-                        }`}
-                      >
+                      <div key={pkg.id} className="flex flex-col">
+                        <button
+                          type="button"
+                          id={`package-${pkg.id}`}
+                          aria-pressed={isSelected}
+                          onClick={() => {
+                            if (selectedPackage !== pkg.id) {
+                              setSubjectCount(1);
+                              setSelectedAddonQuantities({});
+                            }
+                            setSelectedPackage(pkg.id);
+                          }}
+                          className={`relative group flex h-full w-full flex-col rounded-[18px] border-2 p-5 text-left transition-all duration-300 sm:p-6 lg:p-7 xl:p-8 ${
+                            isSelected
+                              ? 'border-[#C9A227] bg-[#C9A227]/[0.03] shadow-[0_8px_24px_rgba(17,24,39,0.08)] scale-[1.01]'
+                              : 'border-[#E5E7EB] bg-white hover:border-[#C9A227]/40 hover:shadow-[0_8px_24px_rgba(17,24,39,0.04)]'
+                          }`}
+                        >
                         {isSelected && (
                           <div className="absolute -right-2.5 -top-2.5 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-[#111827] shadow-md">
                             <Check className="h-4 w-4 text-[#C9A227]" strokeWidth={3} />
@@ -1103,12 +1333,10 @@ export default function BookingPage() {
                             </span>
                           </div>
 
-                          {selectedService !== 'wedding' && (
-                            <div className="flex items-center gap-2 text-[13px] font-medium text-[#6B7280]">
-                              <Clock className="h-3.5 w-3.5" />
-                              <span>{pkg.duration}</span>
-                            </div>
-                          )}
+                          <div className="flex items-center gap-2 text-[13px] font-medium text-[#6B7280]">
+                            <Clock className="h-3.5 w-3.5" />
+                            <span>{pkg.duration || 'Durasi konfirmasi kepada admin'}</span>
+                          </div>
                         </div>
 
                         <div className="my-5 h-px w-full bg-[#E5E7EB]/70" />
@@ -1132,17 +1360,226 @@ export default function BookingPage() {
                           <span>Pilih Paket</span>
                           <ChevronRight className="h-4 w-4" />
                         </div>
-                      </button>
+                        </button>
+                        <button
+                          type="button"
+                          aria-expanded={expandedPackageId === pkg.id}
+                          aria-controls={`package-details-${pkg.id}`}
+                          onClick={() => setExpandedPackageId(
+                            expandedPackageId === pkg.id ? null : pkg.id,
+                          )}
+                          className="mt-2 inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-[#6B7280] hover:bg-[#F8F8F7] hover:text-[#111827]"
+                        >
+                          Lihat Detail Paket
+                          <ChevronDown className={`h-4 w-4 transition-transform ${
+                            expandedPackageId === pkg.id ? 'rotate-180' : ''
+                          }`} />
+                        </button>
+                        {expandedPackageId === pkg.id && (
+                          <div
+                            id={`package-details-${pkg.id}`}
+                            className="mt-2 rounded-xl border border-[#E5E7EB] bg-white p-4 text-sm text-[#4B5563]"
+                          >
+                            {pkg.description && <p className="mb-3 leading-relaxed">{pkg.description}</p>}
+                            <dl className="mb-3 grid grid-cols-2 gap-3">
+                              <div>
+                                <dt className="text-xs text-[#9CA3AF]">Durasi</dt>
+                                <dd className="font-semibold text-[#111827]">{pkg.duration || 'Konfirmasi kepada admin'}</dd>
+                              </div>
+                              {pkg.maxPhotos !== null && pkg.maxPhotos !== undefined && (
+                                <div>
+                                  <dt className="text-xs text-[#9CA3AF]">Maksimal foto</dt>
+                                  <dd className="font-semibold text-[#111827]">{pkg.maxPhotos}</dd>
+                                </div>
+                              )}
+                              <div>
+                                <dt className="text-xs text-[#9CA3AF]">Jumlah {getSubjectLabel(selectedService)}</dt>
+                                <dd className="font-semibold text-[#111827]">
+                                  {packageSubjectLimit === null
+                                    ? 'Perlu Konfirmasi Admin'
+                                    : `Hingga ${packageSubjectLimit} ${getSubjectLabel(selectedService).toLowerCase()} termasuk`}
+                                </dd>
+                              </div>
+                            </dl>
+                            <p className="mb-2 font-semibold text-[#111827]">Fasilitas sesuai data paket</p>
+                            {pkg.features.length > 0 ? (
+                              <ul className="list-disc space-y-1 pl-5">
+                                {pkg.features.map((feature, index) => <li key={`${pkg.id}-detail-${index}`}>{feature}</li>)}
+                              </ul>
+                            ) : (
+                              <p>Rincian fasilitas belum tersedia. Konfirmasi kepada admin.</p>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
+
+                {selectedPkg && (
+                  <div className="mt-7 space-y-5 rounded-2xl border border-[#E5E7EB] bg-[#FAFAF9] p-5 sm:p-6">
+                    <div className="grid gap-3 sm:grid-cols-[1fr_180px] sm:items-end">
+                      <div>
+                        <label htmlFor="booking-subject-count" className="text-sm font-bold text-[#111827]">
+                          Jumlah {subjectLabel}
+                        </label>
+                        {subjectPricing?.status === 'admin_confirmation' && (
+                          <span className="mt-1 inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                            Menunggu Konfirmasi Harga
+                          </span>
+                        )}
+                        <p className="mt-1 text-xs leading-relaxed text-[#6B7280]">
+                          {subjectPricing?.note ?? 'Jumlah ini harus berupa bilangan bulat minimal 1.'}
+                        </p>
+                      </div>
+                      <Input
+                        id="booking-subject-count"
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={subjectCount}
+                        onChange={(event) => {
+                          const nextCount = Number(event.target.value);
+                          if (Number.isSafeInteger(nextCount) && nextCount >= 1) {
+                            setSubjectCount(nextCount);
+                          }
+                        }}
+                        className="h-11 rounded-lg border-[#D1D5DB] bg-white"
+                      />
+                    </div>
+
+                    <div className="border-t border-[#E5E7EB] pt-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-[#111827]">Layanan tambahan</h3>
+                        <span className="rounded-full bg-[#F7F1DE] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[#8A6D16]">
+                          Opsional · Harga draft
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-[#6B7280]">
+                        Harga add-on berikut adalah draft awal dan dapat diperbarui studio.
+                      </p>
+                      {availableAddons.length === 0 ? (
+                        <p className="mt-2 text-sm text-[#6B7280]">
+                          Tidak ada add-on berbayar yang cocok untuk paket ini.
+                        </p>
+                      ) : (
+                        <div className="mt-3 space-y-3">
+                          {availableAddons.map((addon) => {
+                            const automaticQuantity = addon.pricingMode === 'per_extra_subject' && addonPrice.ok
+                              ? addonPrice.addons.find((item) => item.id === addon.id)?.quantity ?? 0
+                              : 0;
+                            const quantity = addon.pricingMode === 'per_extra_subject'
+                              ? automaticQuantity
+                              : selectedAddonQuantities[addon.id];
+                            return (
+                              <div key={addon.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E7EB] bg-white p-3">
+                                <div className="flex min-w-0 items-start gap-3">
+                                  {addon.pricingMode === 'per_extra_subject' ? (
+                                    <span className="mt-1 h-4 w-4 shrink-0 rounded border border-[#D1D5DB] bg-[#F9FAFB]" aria-hidden="true" />
+                                  ) : (
+                                    <input
+                                      type="checkbox"
+                                      checked={quantity !== undefined}
+                                      onChange={(event) => setSelectedAddonQuantities((current) => {
+                                        const next = { ...current };
+                                        if (event.target.checked) next[addon.id] = 1;
+                                        else delete next[addon.id];
+                                        return next;
+                                      })}
+                                      className="mt-1 accent-[#C9A227]"
+                                      aria-label={`Pilih ${addon.label}`}
+                                    />
+                                  )}
+                                  <span>
+                                    <span className="block font-semibold text-[#111827]">{addon.label}</span>
+                                    <span className="block text-xs text-[#6B7280]">
+                                      {addon.description}
+                                    </span>
+                                    <span className="mt-1 block text-xs font-semibold text-[#6B7280]">
+                                      {formatIDR(addon.price)} {addon.unitLabel} · Harga draft
+                                    </span>
+                                    {addon.pricingMode === 'per_extra_subject' && (
+                                      <span className="mt-1 block text-xs text-[#6B7280]">
+                                        Termasuk hingga {subjectLimit} {subjectLabel.toLowerCase()}; {quantity} tambahan akan dihitung otomatis.
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                                {addon.pricingMode !== 'per_extra_subject' && quantity !== undefined && addon.quantityAllowed && (
+                                  <Input
+                                    type="number"
+                                    min={1}
+                                    max={addon.maxQuantity ?? (addon.maxQuantityPerSubject ? subjectCount : undefined)}
+                                    value={quantity}
+                                    aria-label={`Kuantitas ${addon.label}`}
+                                    onChange={(event) => {
+                                      const nextQuantity = Number(event.target.value);
+                                      if (Number.isSafeInteger(nextQuantity) && nextQuantity >= 1) {
+                                        setSelectedAddonQuantities((current) => ({
+                                          ...current,
+                                          [addon.id]: nextQuantity,
+                                        }));
+                                      }
+                                    }}
+                                    className="h-9 w-24 rounded-lg"
+                                  />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {availableConsultationAddons.length > 0 && (
+                        <div className="mt-5 rounded-xl border border-dashed border-[#C9A227]/50 bg-[#FAF8F3] p-4">
+                          <h4 className="text-sm font-bold text-[#111827]">Konsultasikan dengan Admin</h4>
+                          <p className="mt-1 text-xs leading-relaxed text-[#6B7280]">
+                            Untuk kebutuhan tambahan yang belum memiliki harga tetap, silakan hubungi admin Frame Studio agar dapat disesuaikan dengan kebutuhan pemotretan Anda.
+                          </p>
+                          <ul className="mt-3 flex flex-wrap gap-2">
+                            {availableConsultationAddons.map((addon) => (
+                              <li key={addon.id} className="rounded-full border border-[#E5E7EB] bg-white px-2.5 py-1 text-[11px] text-[#4B5563]">
+                                {addon.label}
+                              </li>
+                            ))}
+                          </ul>
+                          <Button
+                            id="addon-consult-admin-btn"
+                            type="button"
+                            onClick={() => {
+                              setAddonConsultationPrefill({
+                                customServiceType: `Konsultasi add-on ${selectedServiceData?.title ?? selectedService}`,
+                                description: [
+                                  `Saya ingin konsultasi kebutuhan tambahan untuk layanan ${selectedServiceData?.title ?? selectedService}.`,
+                                  `Paket: ${selectedPkg?.name ?? selectedPackage}.`,
+                                  `Kebutuhan: ${availableConsultationAddons.map((addon) => addon.label).join(', ')}.`,
+                                  'Mohon informasi penyesuaian dan biaya sebelum booking dikonfirmasi.',
+                                ].join('\n'),
+                              });
+                              setIsCustomServiceModalOpen(true);
+                            }}
+                            className="mt-3 h-10 rounded-lg bg-[#111827] px-4 text-xs font-semibold text-white hover:bg-[#C9A227]"
+                          >
+                            Konsultasi Admin
+                          </Button>
+                        </div>
+                      )}
+                      {!addonPrice.ok && (
+                        <p role="alert" className="mt-3 text-xs font-semibold text-red-600">
+                          {addonPrice.error}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
               </motion.div>
             )}
 
             {/* ════════════════════════════════════════════════════════════
                 STEP 4 — PILIH LOKASI
             ════════════════════════════════════════════════════════════ */}
-            {currentStep === 4 && (
+            {((currentStep === 3 && selectedService === 'wedding') ||
+              (currentStep === 4 && selectedService !== 'wedding')) && (
               <motion.div
                 key="step4"
                 initial={{ opacity: 0, x: 40 }}
@@ -1156,16 +1593,30 @@ export default function BookingPage() {
                     <MapPin className="h-5 w-5" />
                   </div>
                   <div>
-                    <h2 className="text-xl font-bold text-[#111827] tracking-tight">Pilih Lokasi</h2>
+                    <h2 className="text-xl font-bold text-[#111827] tracking-tight">
+                      {selectedService === 'wedding' ? 'Informasi Venue Wedding' : 'Pilih Lokasi'}
+                    </h2>
                     <p className="text-sm text-[#6B7280] mt-0.5">
-                      Lokasi pemotretan untuk layanan <span className="font-semibold text-[#111827]">{selectedServiceData?.title}</span>
+                      {selectedService === 'wedding'
+                        ? 'Masukkan venue tempat acara berlangsung.'
+                        : <>Lokasi pemotretan untuk layanan <span className="font-semibold text-[#111827]">{selectedServiceData?.title}</span></>}
                     </p>
                   </div>
                 </div>
 
-                {locationOptions.length === 1 ? (
-                  // Auto-selected (single option)
-                  <div className="rounded-[16px] border-2 border-[#C9A227] bg-[#C9A227]/[0.03] p-6 flex items-center gap-5">
+                {selectedService !== 'wedding' && (locationOptions.length === 1 ? (
+                  <button
+                    type="button"
+                    id={`location-${locationOptions[0].replace(/\s+/g, '-').toLowerCase()}`}
+                    onClick={() => handleLocationChoice(locationOptions[0])}
+                    aria-pressed={selectedLocation === locationOptions[0]}
+                    className={`w-full rounded-[16px] border-2 p-6 text-left transition-all duration-300 ${
+                      selectedLocation === locationOptions[0]
+                        ? 'border-[#C9A227] bg-[#C9A227]/[0.03] shadow-[0_4px_20px_rgb(201,162,39,0.12)]'
+                        : 'border-[#E5E7EB] bg-white hover:border-[#C9A227]/40 hover:shadow-md'
+                    }`}
+                  >
+                    <div className="flex items-center gap-5">
                     <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#C9A227]/10">
                       <MapPin className="h-5 w-5 text-[#C9A227]" />
                     </div>
@@ -1176,10 +1627,13 @@ export default function BookingPage() {
                         Layanan <span className="font-semibold">{selectedServiceData?.title}</span> hanya tersedia di lokasi ini.
                       </p>
                     </div>
-                    <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#C9A227] shadow-sm">
-                      <Check className="h-4 w-4 text-white" strokeWidth={3} />
+                    {selectedLocation === locationOptions[0] && (
+                      <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#C9A227] shadow-sm">
+                        <Check className="h-4 w-4 text-white" strokeWidth={3} />
+                      </div>
+                    )}
                     </div>
-                  </div>
+                  </button>
                 ) : (
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     {locationOptions.map((loc) => {
@@ -1189,7 +1643,7 @@ export default function BookingPage() {
                           key={loc}
                           type="button"
                           id={`location-${loc.replace(/\s+/g, '-').toLowerCase()}`}
-                          onClick={() => setSelectedLocation(loc)}
+                          onClick={() => handleLocationChoice(loc)}
                           className={`relative group text-left rounded-[16px] border-2 p-6 transition-all duration-300 ${
                             isSelected
                               ? 'border-[#C9A227] bg-[#C9A227]/[0.03] shadow-[0_4px_20px_rgb(201,162,39,0.12)] scale-[1.01]'
@@ -1215,7 +1669,7 @@ export default function BookingPage() {
                       );
                     })}
                   </div>
-                )}
+                ))}
 
                 {showLocationDetailForm && (
                   <motion.div
@@ -1307,14 +1761,39 @@ export default function BookingPage() {
                       id="field-date"
                       type="date"
                       value={formData.date}
-                      onChange={(e) => setFormData({ ...formData, date: e.target.value })}
+                      onChange={(e) => {
+                        const date = e.target.value;
+                        setFormData({ ...formData, date });
+                        setSelectedTime('');
+                        setSlotAvailability({});
+                        setIsDateUnavailable(false);
+                        setAvailabilityError(null);
+                      }}
                       className="h-12 w-full rounded-[12px] border-[#E5E7EB] bg-white text-[#111827] text-[15px] transition-all focus:border-[#C9A227] focus:ring-1 focus:ring-[#C9A227] shadow-sm"
                       min={new Date().toISOString().split('T')[0]}
                     />
                   </div>
                 </div>
 
-                {selectedDuration?.unit === 'day' ? (
+                {selectedLocation === 'Outdoor' && selectedDuration?.unit === 'hour' ? (
+                  <div className="space-y-4">
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                      Waktu outdoor dapat diajukan di luar jam operasional studio. Jadwal belum terkonfirmasi sampai Admin Transaksi menyetujuinya.
+                    </div>
+                    <div className="max-w-xs space-y-2">
+                      <label htmlFor="outdoor-time" className="text-sm font-semibold text-[#374151]">Jam yang diajukan</label>
+                      <Input
+                        id="outdoor-time"
+                        type="time"
+                        value={selectedTime}
+                        onChange={(event) => setSelectedTime(event.target.value)}
+                        className="h-12"
+                        required
+                      />
+                      <p className="text-xs text-[#6B7280]">Durasi layanan: {selectedDuration.label}</p>
+                    </div>
+                  </div>
+                ) : selectedDuration?.unit === 'day' ? (
                   <div className="rounded-[16px] border-2 border-[#C9A227] bg-[#C9A227]/[0.03] p-6">
                     <div className="flex items-center justify-between gap-4">
                       <div>
@@ -1344,11 +1823,11 @@ export default function BookingPage() {
                     </div>
 
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5">
-                      {TIME_SLOTS.map((slot) => {
-                        const slotStatus = slotAvailability[slot] || 'Tersedia';
+                      {visibleTimeSlots.map((slot) => {
+                        const slotStatus = slotAvailability[slot];
                         const isOperatingHoursExceeded = slotStatus === 'Di luar jam operasional';
                         const isBooked = slotStatus === 'Sudah dipesan';
-                        const isUnavailable = isBooked || isOperatingHoursExceeded;
+                        const isUnavailable = slotStatus !== 'Tersedia';
                         const isSelected = selectedTime === slot;
                         return (
                           <button
@@ -1369,7 +1848,13 @@ export default function BookingPage() {
                             <span className={`mt-1 text-[11px] font-semibold text-center ${
                               isSelected ? 'text-[#C9A227]' : isUnavailable ? 'text-[#9CA3AF]' : 'text-[#6B7280]'
                             }`}>
-                              {isOperatingHoursExceeded ? 'Di luar jam operasional' : isBooked ? 'Dipesan' : 'Tersedia'}
+                              {!slotStatus
+                                ? 'Memeriksa...'
+                                : isOperatingHoursExceeded
+                                  ? 'Di luar jam operasional'
+                                  : isBooked
+                                    ? 'Dipesan'
+                                    : 'Tersedia'}
                             </span>
                             {isSelected && <span className="mt-1 text-[10px] text-[#C9A227]">s.d. {addHours(slot, selectedDuration.value)}</span>}
                           </button>
@@ -1441,6 +1926,70 @@ export default function BookingPage() {
                     </div>
                     <p className="text-[15px] font-bold text-[#111827]">{selectedPkg?.price}</p>
                   </div>
+
+                  {selectedPkg?.features.length ? (
+                    <div className="py-4">
+                      <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[#9CA3AF]">
+                        Fasilitas paket
+                      </p>
+                      <ul className="space-y-1.5 text-sm text-[#4B5563]">
+                        {selectedPkg.features.map((feature, index) => (
+                          <li key={`summary-feature-${index}`}>• {feature}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  <div className="flex items-start justify-between py-4">
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#9CA3AF]">
+                        Jumlah {subjectLabel}
+                      </p>
+                      <p className="mt-0.5 text-[15px] font-bold text-[#111827]">
+                        {subjectCount} {subjectLabel.toLowerCase()}
+                      </p>
+                    </div>
+                  </div>
+
+                  {subjectPricing?.status === 'admin_confirmation' && (
+                    <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-left" role="status">
+                      <p className="text-sm font-bold text-amber-900">Menunggu Konfirmasi Harga</p>
+                      <p className="mt-1 text-xs leading-relaxed text-amber-900">
+                        Permintaan Anda: {subjectCount} {subjectLabel.toLowerCase()}. {subjectPricing.note}
+                      </p>
+                    </div>
+                  )}
+
+                  {subjectPricing && (
+                    <div className="py-2 text-sm text-[#4B5563]">
+                      <p className="flex flex-wrap justify-between gap-2">
+                        <span>
+                          Orang tambahan ({subjectPricing.extraCount} × {formatIDR(ADDITIONAL_PERSON_PRICE)} per orang)
+                        </span>
+                        <span className="font-semibold text-[#111827]">
+                          {formatIDR(subjectPricing.extraSubtotal)}
+                        </span>
+                      </p>
+                    </div>
+                  )}
+
+                  {addonPrice.ok && addonPrice.addons.some((addon) => addon.id !== 'additional_person') && (
+                    <div className="py-4">
+                      <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[#9CA3AF]">
+                        Add-on dipilih
+                      </p>
+                      <ul className="space-y-1.5 text-sm text-[#4B5563]">
+                        {addonPrice.addons.filter((addon) => addon.id !== 'additional_person').map((addon) => (
+                          <li key={addon.id} className="flex flex-wrap justify-between gap-2">
+                            <span>
+                              {addon.label} × {addon.quantity} ({formatIDR(addon.unitPrice)} {addon.unitLabel})
+                            </span>
+                            <span className="font-semibold">{formatIDR(addon.subtotal)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
                   {/* Lokasi */}
                   <div className="flex items-start justify-between py-4">
@@ -1547,24 +2096,67 @@ export default function BookingPage() {
 
                 {/* Harga Total */}
                 <div className="mt-6 rounded-[16px] bg-[#F8F8F7] border border-[#E5E7EB] p-6">
+                  {subjectPricing?.status === 'admin_confirmation' && (
+                    <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900">
+                      Subtotal ini belum final dan jumlah yang diminta bukan berarti gratis. Admin akan menghubungi Anda untuk mengonfirmasi total biaya. Nominal DP 50% dan sisa pembayaran belum ditetapkan.
+                    </p>
+                  )}
                   <div className="flex justify-between items-center mb-3">
-                    <span className="text-[14px] font-semibold text-[#4B5563]">Subtotal</span>
-                    <span className="text-[15px] font-bold text-[#111827]">{selectedPkg?.price}</span>
+                    <span className="text-[14px] font-semibold text-[#4B5563]">Subtotal paket</span>
+                    <span className="text-[15px] font-bold text-[#111827]">
+                      {selectedPkg ? formatIDR(selectedPkg.priceRaw) : 'Rp 0'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center mb-3">
+                    <span className="text-[14px] font-semibold text-[#4B5563]">Subtotal add-on</span>
+                    <span className="text-[15px] font-bold text-[#111827]">
+                      {addonPrice.ok ? formatIDR(addonPrice.subtotal) : 'Perlu verifikasi admin'}
+                    </span>
                   </div>
                   <div className="flex justify-between items-center pt-3 border-t border-[#E5E7EB]">
-                    <span className="text-[15px] font-bold text-[#111827]">DP ({DP_PERCENTAGE}%)</span>
+                    <span className="text-[15px] font-bold text-[#111827]">
+                      {subjectPricing?.status === 'admin_confirmation' ? 'Subtotal sementara' : 'Total harga'}
+                    </span>
+                    <span className="text-[18px] font-black text-[#111827]">
+                      {bookingPrice ? formatIDR(bookingPrice.totalAmount) : 'Perlu verifikasi admin'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center pt-3 border-t border-[#E5E7EB]">
+                    <span className="text-[15px] font-bold text-[#111827]">
+                      {subjectPricing?.status === 'admin_confirmation'
+                        ? `DP (${DP_PERCENTAGE}%) setelah konfirmasi harga`
+                        : `DP (${DP_PERCENTAGE}%)`}
+                    </span>
                     <span className="text-[22px] font-black text-[#C9A227]">
-                      {selectedPkg
-                        ? `Rp ${Math.round(selectedPkg.priceRaw / 2).toLocaleString('id-ID')}`
-                        : 'Rp 0'}
+                      {subjectPricing?.status === 'admin_confirmation'
+                        ? 'Dihitung setelah konfirmasi'
+                        : bookingPrice ? formatIDR(bookingPrice.dpAmount) : 'Rp 0'}
                     </span>
                   </div>
                     <div className="flex justify-between items-center pt-3 mt-3 border-t border-dashed border-[#E5E7EB]">
-                      <span className="text-[14px] font-semibold text-[#4B5563]">Sisa Pembayaran</span>
+                      <span className="text-[14px] font-semibold text-[#4B5563]">
+                        Sisa Pembayaran
+                      </span>
                       <span className="text-[15px] font-bold text-[#111827]">
-                        {selectedPkg ? `Rp ${calculatePaymentBreakdown(selectedPkg.priceRaw).remainingAmount.toLocaleString('id-ID')}` : 'Rp 0'}
+                        {subjectPricing?.status === 'admin_confirmation'
+                          ? 'Dihitung setelah konfirmasi'
+                          : bookingPrice ? formatIDR(bookingPrice.remainingAmount) : 'Rp 0'}
                       </span>
                     </div>
+                </div>
+
+                <div className="mt-5 rounded-xl border border-[#E5E7EB] bg-white p-5">
+                  <h3 className="text-sm font-bold text-[#111827]">Tahapan setelah booking</h3>
+                  <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm leading-relaxed text-[#4B5563]">
+                    <li>Booking diterima sistem dan diverifikasi admin.</li>
+                    <li>Admin mengonfirmasi jadwal; pengajuan Outdoor menunggu persetujuan terlebih dahulu.</li>
+                    <li>Customer datang pada waktu yang disepakati, lalu sesi berlangsung sesuai paket.</li>
+                    <li>Foto diproses dan hasil disiapkan sesuai fasilitas paket serta kesepakatan dengan admin.</li>
+                  </ol>
+                  <p className="mt-3 text-xs text-[#6B7280]">
+                    Batas waktu editing/pengiriman serta ketentuan keterlambatan, perubahan jadwal,
+                    pembatalan, dan biaya tambahan yang belum tercantum perlu dikonfirmasi kepada admin.
+                  </p>
                 </div>
 
                   <fieldset className="mt-5 space-y-3">
@@ -1576,7 +2168,10 @@ export default function BookingPage() {
                           name="payment-method"
                           value={method}
                           checked={paymentMethod === method}
-                          onChange={() => setPaymentMethod(method)}
+                          onChange={() => {
+                            setPaymentMethod(method);
+                            if (method !== 'Cash') clearHomeServiceLocation();
+                          }}
                           className="h-4 w-4 accent-[#C9A227]"
                         />
                         <span className="text-sm font-semibold text-[#111827]">{method}</span>
@@ -1584,16 +2179,18 @@ export default function BookingPage() {
                     ))}
                   </fieldset>
 
-                  {paymentMethod === 'Cash' && (
+                  {paymentMethod === 'Cash' && selectedLocation === 'Studio' && selectedService !== 'wedding' && (
                     <div className="mt-5 space-y-4 rounded-xl border border-amber-200 bg-amber-50/60 p-5 text-sm text-amber-900">
                       <div>
                         <p className="font-bold text-[#111827] text-[15px]">Pilihan Layanan Pembayaran Cash</p>
                         <p className="text-xs text-[#6B7280] mt-0.5">
-                          Tentukan apakah Anda akan datang ke studio atau menginginkan layanan Home Service.
+                          {selectedService === 'pas-foto'
+                            ? 'Pembayaran dilakukan di studio untuk layanan Pas Foto.'
+                            : 'Tentukan apakah Anda akan datang ke studio atau menginginkan layanan Home Service.'}
                         </p>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className={`grid grid-cols-1 gap-3 ${selectedService === 'pas-foto' ? '' : 'sm:grid-cols-2'}`}>
                         <label
                           className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition-all ${
                             cashLocationOption === 'Bayar di Studio'
@@ -1606,7 +2203,10 @@ export default function BookingPage() {
                             name="cash-location-option"
                             value="Bayar di Studio"
                             checked={cashLocationOption === 'Bayar di Studio'}
-                            onChange={() => setCashLocationOption('Bayar di Studio')}
+                            onChange={() => {
+                              setCashLocationOption('Bayar di Studio');
+                              clearHomeServiceLocation();
+                            }}
                             className="mt-1 h-4 w-4 accent-[#C9A227]"
                           />
                           <div>
@@ -1617,7 +2217,7 @@ export default function BookingPage() {
                           </div>
                         </label>
 
-                        <label
+                        {selectedService !== 'pas-foto' && <label
                           className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition-all ${
                             cashLocationOption === 'Home Service'
                               ? 'border-[#C9A227] bg-white shadow-sm ring-1 ring-[#C9A227]'
@@ -1638,7 +2238,7 @@ export default function BookingPage() {
                               Karyawan datang ke rumah customer untuk sesi dan pembayaran.
                             </p>
                           </div>
-                        </label>
+                        </label>}
                       </div>
 
                       {cashLocationOption === 'Bayar di Studio' && (
@@ -1654,8 +2254,14 @@ export default function BookingPage() {
                             Buka di Google Maps →
                           </a>
                           <p className="mt-3 border-t border-[#F3F4F6] pt-2 text-[11.5px] text-[#6B7280]">
-                            DP sebesar 50% dari total harga wajib dibayarkan di studio dalam waktu 24 jam sebelum sesi foto.
+                            DP sebesar {DP_PERCENTAGE}% dari total harga wajib dibayarkan di studio dalam waktu 24 jam sebelum sesi foto.
                           </p>
+                        </div>
+                      )}
+
+                      {paymentMethod === 'Cash' && (selectedLocation !== 'Studio' || selectedService === 'wedding') && (
+                        <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-sm text-amber-900">
+                          DP tunai dibayarkan di Frame Studio sebelum sesi. Lokasi dan jadwal pemotretan tetap mengikuti pilihan layanan Anda.
                         </div>
                       )}
 
@@ -1681,13 +2287,17 @@ export default function BookingPage() {
                             <Button
                               type="button"
                               variant="outline"
-                              onClick={() => setLocationPickerOpen(true)}
+                              onClick={() => {
+                                setLocationPickerVersion((version) => version + 1);
+                                setLocationPickerOpen(true);
+                              }}
                               className="h-10 w-full sm:w-auto px-4 rounded-lg text-xs font-semibold border-[#C9A227] text-[#C9A227] hover:bg-[#C9A227]/10 transition-all"
                             >
                               <MapPin className="h-3.5 w-3.5 mr-1.5" />
                               Pilih Titik Lokasi
                             </Button>
                             <HomeServiceLocationPicker
+                              key={locationPickerVersion}
                               open={locationPickerOpen}
                               onOpenChange={setLocationPickerOpen}
                               initialLat={homeServiceCoords?.lat ?? null}
@@ -1777,6 +2387,23 @@ export default function BookingPage() {
             )}
           </AnimatePresence>
 
+          {isCustomServiceModalOpen && (
+            <CustomServiceModal
+              isOpen
+              onClose={() => {
+                setIsCustomServiceModalOpen(false);
+                setAddonConsultationPrefill(undefined);
+              }}
+              initialCustomerData={{
+                name: formData.name,
+                email: formData.email,
+                whatsapp: formData.whatsapp,
+                date: formData.date,
+              }}
+              initialConsultationData={addonConsultationPrefill}
+            />
+          )}
+
           {/* ── Step Error Message ── */}
           {stepError && (
             <motion.div
@@ -1839,6 +2466,25 @@ export default function BookingPage() {
       </main>
 
       <Footer />
+      <LocationTermsModal
+        location={locationSelection.pendingLocation}
+        onAccept={handleAcceptLocationTerms}
+        onCancel={() => dispatchLocationSelection({ type: 'cancel' })}
+      />
     </div>
+  );
+}
+
+export default function BookingPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-[#FDFBF7]">
+          <div className="h-10 w-10 animate-spin rounded-full border-4 border-[#C9A227] border-t-transparent" />
+        </div>
+      }
+    >
+      <BookingContent />
+    </Suspense>
   );
 }

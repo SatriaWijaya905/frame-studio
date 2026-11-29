@@ -2,7 +2,6 @@
 
 import Link from 'next/link';
 import { motion } from 'framer-motion';
-import { Phone } from 'lucide-react';
 
 export default function CTA() {
   return (
@@ -26,14 +25,10 @@ export default function CTA() {
               Jangan biarkan momen berharga berlalu begitu saja. Percayakan pada kami untuk menjadikannya kenangan abadi yang berkesan.
             </p>
             
-            <div className="flex flex-col sm:flex-row justify-center items-center gap-4">
+            <div className="flex flex-col sm:flex-row justify-center items-center">
               <Link href="/booking" className="inline-flex h-14 w-full items-center justify-center rounded-full bg-[#D4AF37] px-8 text-base font-semibold text-[#111827] hover:bg-[#D4AF37]/90 sm:w-auto">
                 Booking Sekarang
               </Link>
-              <a href="https://wa.me/6289505591122" target="_blank" rel="noreferrer" className="inline-flex h-14 w-full items-center justify-center gap-2 rounded-full border border-white/20 bg-transparent px-8 text-base font-semibold text-white hover:bg-white/10 sm:w-auto">
-                <Phone className="w-5 h-5" />
-                Hubungi WhatsApp
-              </a>
             </div>
           </div>
         </motion.div>

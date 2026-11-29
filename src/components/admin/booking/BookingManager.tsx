@@ -31,12 +31,22 @@ import { Input } from '@/components/ui/input';
 import { supabase } from '@/lib/supabase';
 import { createAdminGallery, getGalleryByBookingId } from '@/services/galleryService';
 import { mapDbBookingToBooking } from '@/utils/bookingMapper';
+import {
+  isBookingDetailsSnapshot,
+  type BookingDetailsSnapshot,
+} from '@/utils/bookingDetails';
+import {
+  COMPLETED_BOOKING_DELETE_ERROR,
+  isBookingProtectedFromDeletion,
+} from '@/utils/bookingDeletion';
 import { createNotification } from '@/services/notificationService';
-import { isCashPaymentMethod } from '@/constants/payment';
+import { calculatePaymentBreakdown, isCashPaymentMethod } from '@/constants/payment';
+import type { Booking } from '@/utils/bookingMapper';
 import {
   googleMapsCoordUrl,
   parseHomeServiceLocationNote,
 } from '@/utils/distance';
+import { SERVICES } from '@/data/layanan';
 
 // Define FilterTab matching real database values
 type FilterTab = 'semua' | 'hari_ini' | 'Menunggu' | 'Dikonfirmasi' | 'Selesai' | 'Ditolak';
@@ -58,20 +68,17 @@ const STATUS_BADGE: Record<string, { label: string; className: string }> = {
 };
 
 const PAYMENT_BADGE: Record<string, { label: string; className: string }> = {
+  'Menunggu Konfirmasi Harga': { label: 'Menunggu Konfirmasi Harga', className: 'bg-amber-50 text-amber-800 border border-amber-200' },
   'Belum Bayar': { label: 'Belum Bayar', className: 'bg-red-50 text-red-700 border border-red-200' },
   'DP 50%':      { label: 'DP 50%',      className: 'bg-amber-50 text-amber-700 border border-amber-200' },
   'DP Dibayar':  { label: 'DP Dibayar',  className: 'bg-blue-50 text-blue-700 border border-blue-200' },
   'Lunas':       { label: 'Lunas',       className: 'bg-green-50 text-green-700 border border-green-200' },
 };
 
-const GALLERY_CATEGORY_OPTIONS = [
-  { label: 'Wisuda', value: 'wisuda' },
-  { label: 'Wedding', value: 'wedding' },
-  { label: 'Pre-Wedding', value: 'prewedding' },
-  { label: 'Family', value: 'family' },
-  { label: 'Product', value: 'product' },
-  { label: 'Corporate', value: 'corporate' },
-] as const;
+const GALLERY_CATEGORY_OPTIONS = SERVICES.map((service) => ({
+  label: service.title,
+  value: service.slug,
+}));
 
 const getGalleryCategoryLabel = (value?: string | null) => {
   const normalized = String(value ?? '').trim().toLowerCase();
@@ -85,6 +92,38 @@ const getPaymentBadge = (status: string) => {
     className: 'bg-gray-50 text-gray-700 border border-gray-200'
   };
 };
+
+interface PriceConfirmationResponse {
+  success: true;
+  totalPrice: number;
+  dpAmount: number;
+  remainingAmount: number;
+  paymentDeadline: string | null;
+  bookingDetails: BookingDetailsSnapshot;
+}
+
+function isPriceConfirmationResponse(value: unknown): value is PriceConfirmationResponse {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const result = value as Record<string, unknown>;
+  return (
+    result.success === true &&
+    typeof result.totalPrice === 'number' &&
+    Number.isSafeInteger(result.totalPrice) &&
+    typeof result.dpAmount === 'number' &&
+    Number.isSafeInteger(result.dpAmount) &&
+    typeof result.remainingAmount === 'number' &&
+    Number.isSafeInteger(result.remainingAmount) &&
+    (result.paymentDeadline === null || typeof result.paymentDeadline === 'string') &&
+    isBookingDetailsSnapshot(result.bookingDetails) &&
+    result.bookingDetails.subjectPricingStatus === 'confirmed'
+  );
+}
+
+function getApiError(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const error = (value as Record<string, unknown>).error;
+  return typeof error === 'string' ? error : null;
+}
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -101,11 +140,14 @@ export default function BookingManager() {
   const [search, setSearch] = useState('');
   const [pageSize, setPageSize] = useState(10);
   const [currentPage, setCurrentPage] = useState(1);
-  const [bookings, setBookings] = useState<any[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isUpdating, setIsUpdating] = useState<string | null>(null);
-  const [selectedBooking, setSelectedBooking] = useState<any | null>(null);
+  const [selectedBooking, setSelectedBooking] = useState<Booking | null>(null);
+  const [priceConfirmationAmount, setPriceConfirmationAmount] = useState('');
+  const [priceConfirmationError, setPriceConfirmationError] = useState<string | null>(null);
+  const [isConfirmingPrice, setIsConfirmingPrice] = useState(false);
   const [galleryMap, setGalleryMap] = useState<Record<string, { id: string } | null>>({});
   const [galleryForm, setGalleryForm] = useState({
     name: '',
@@ -118,14 +160,26 @@ export default function BookingManager() {
   const [showGalleryForm, setShowGalleryForm] = useState(false);
 
   // States for Admin Booking Deletion
-  const [bookingToDelete, setBookingToDelete] = useState<any | null>(null);
+  const [bookingToDelete, setBookingToDelete] = useState<Booking | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const priceConfirmationMinimum = selectedBooking?.bookingDetails
+    ? selectedBooking.bookingDetails.packageSubtotal +
+      selectedBooking.bookingDetails.addonSubtotal +
+      (selectedBooking.bookingDetails.adminConfirmedSubjectAmount ?? 0)
+    : 0;
+  const priceConfirmationAmountValue = Number(priceConfirmationAmount);
+  const priceConfirmationPreview =
+    Number.isSafeInteger(priceConfirmationAmountValue) &&
+    priceConfirmationAmountValue >= priceConfirmationMinimum &&
+    priceConfirmationAmountValue > 0
+      ? calculatePaymentBreakdown(priceConfirmationAmountValue)
+      : null;
 
   // Fetch bookings data from Supabase without user_id filter
   const fetchBookings = async () => {
     try {
-      setIsLoading(true);
       const { data, error: fetchError } = await supabase
         .from("bookings")
         .select(`
@@ -154,7 +208,7 @@ export default function BookingManager() {
   };
 
   useEffect(() => {
-    fetchBookings();
+    void Promise.resolve().then(fetchBookings);
   }, []);
 
   const checkGalleryForBooking = async (bookingId: string) => {
@@ -166,9 +220,7 @@ export default function BookingManager() {
 
   useEffect(() => {
     if (!selectedBooking) return;
-    setGalleryFormError(null);
-    setShowGalleryForm(false);
-    checkGalleryForBooking(selectedBooking.id);
+    void Promise.resolve().then(() => checkGalleryForBooking(selectedBooking.id));
   }, [selectedBooking]);
 
   // Kunci scroll background saat modal terbuka
@@ -191,9 +243,15 @@ export default function BookingManager() {
       return;
     }
 
+    const matchedService = SERVICES.find(
+      (service) =>
+        selectedBooking.serviceType?.toLowerCase().includes(service.title.toLowerCase()) ||
+        selectedBooking.package?.toLowerCase().includes(service.title.toLowerCase())
+    );
+
     setGalleryForm({
       name: `${selectedBooking.customerName || 'Gallery'} - ${selectedBooking.package || 'Booking'}`,
-      category: 'wedding',
+      category: matchedService?.slug ?? 'wedding',
       photographer: '',
       status: 'proses',
     });
@@ -311,68 +369,173 @@ export default function BookingManager() {
     }
   };
 
+  const handleConfirmPrice = async (booking: Booking) => {
+    const finalTotal = Number(priceConfirmationAmount);
+    if (!Number.isSafeInteger(finalTotal) || finalTotal <= 0) {
+      setPriceConfirmationError('Masukkan total harga final dalam rupiah.');
+      return;
+    }
+    if (!booking.bookingDetails || finalTotal < priceConfirmationMinimum) {
+      setPriceConfirmationError('Total final tidak boleh lebih rendah dari subtotal paket dan add-on.');
+      return;
+    }
+
+    setIsConfirmingPrice(true);
+    setPriceConfirmationError(null);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        setPriceConfirmationError('Sesi login berakhir. Silakan login kembali.');
+        return;
+      }
+
+      const response = await fetch('/api/admin/bookings/price-confirmation', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ bookingId: booking.id, finalTotal }),
+      });
+
+      let result: unknown;
+      try {
+        result = await response.json();
+      } catch {
+        setPriceConfirmationError('Respons server tidak valid. Muat ulang booking dan periksa statusnya.');
+        return;
+      }
+
+      if (!response.ok) {
+        setPriceConfirmationError(
+          getApiError(result) ?? 'Harga final gagal disimpan. Silakan coba kembali.',
+        );
+        return;
+      }
+      if (!isPriceConfirmationResponse(result)) {
+        setPriceConfirmationError('Respons konfirmasi harga tidak lengkap. Muat ulang booking.');
+        return;
+      }
+
+      const updatedBooking: Booking = {
+        ...booking,
+        bookingDetails: result.bookingDetails,
+        priceRaw: result.totalPrice,
+        price: `Rp ${result.totalPrice.toLocaleString('id-ID')}`,
+        dpRaw: result.dpAmount,
+        dp: `Rp ${result.dpAmount.toLocaleString('id-ID')}`,
+        remainingRaw: result.remainingAmount,
+        paymentDeadline: result.paymentDeadline,
+      };
+      setBookings((current) =>
+        current.map((item) => item.id === booking.id ? updatedBooking : item),
+      );
+      setSelectedBooking(updatedBooking);
+      setPriceConfirmationAmount(String(finalTotal));
+      await fetchBookings();
+    } catch (error) {
+      console.error('[Price confirmation] Gagal mengirim konfirmasi harga:', error);
+      setPriceConfirmationError('Terjadi kesalahan saat menyimpan harga final.');
+    } finally {
+      setIsConfirmingPrice(false);
+    }
+  };
+
+  const handleReviewOutdoorSchedule = async (
+    booking: Booking,
+    decision: 'approve' | 'reject',
+  ) => {
+    let note: string | undefined;
+    if (decision === 'reject') {
+      note = window.prompt('Masukkan alasan penolakan jadwal outdoor:')?.trim();
+      if (!note) return;
+    }
+
+    try {
+      setIsUpdating(booking.id);
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        alert('Sesi login berakhir. Silakan login kembali.');
+        return;
+      }
+
+      const response = await fetch('/api/admin/bookings/schedule', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ bookingId: booking.id, decision, note }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        alert(result.error || 'Jadwal outdoor tidak dapat diperbarui.');
+        return;
+      }
+
+      const scheduleStatus = decision === 'approve' ? 'approved' : 'rejected';
+      setSelectedBooking((current) => current?.id === booking.id
+        ? { ...current, scheduleStatus, scheduleNote: note ?? null }
+        : current);
+      await fetchBookings();
+
+      if (booking.user_id) {
+        const notificationResult = await createNotification({
+          userId: booking.user_id,
+          bookingId: booking.id,
+          title: decision === 'approve' ? 'Jadwal outdoor disetujui' : 'Jadwal outdoor perlu diubah',
+          message: decision === 'approve'
+            ? 'Admin menyetujui jadwal outdoor yang Anda ajukan.'
+            : `Admin belum dapat menyetujui jadwal outdoor. Alasan: ${note}`,
+          type: decision === 'approve' ? 'booking_confirmed' : 'booking_rejected',
+        });
+        if (!notificationResult.success) {
+          console.error('Gagal mengirim notifikasi persetujuan jadwal:', notificationResult.error);
+        }
+      }
+    } catch (reviewError) {
+      console.error('Gagal meninjau pengajuan jadwal outdoor:', reviewError);
+      alert('Terjadi kesalahan saat meninjau jadwal. Silakan coba lagi.');
+    } finally {
+      setIsUpdating(null);
+    }
+  };
+
   // Delete booking function for Admin
   const handleConfirmDelete = async () => {
     if (!bookingToDelete) return;
+    if (isBookingProtectedFromDeletion(bookingToDelete.status, bookingToDelete.paymentStatus)) {
+      setDeleteError(COMPLETED_BOOKING_DELETE_ERROR);
+      return;
+    }
     setIsDeleting(true);
     setDeleteError(null);
 
     try {
-      // 1. Dapatkan user session saat ini
-      const { data: sessionData, error: authError } = await supabase.auth.getUser();
-      const user = sessionData?.user;
-      if (authError || !user) {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (sessionError || !token) {
         setDeleteError('Anda harus login untuk menghapus booking.');
         return;
       }
 
-      // 2. Verifikasi role user: apakah user adalah super_admin atau admin_transaksi
-      const { data: profile, error: profileError } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .single();
-
-      if (profileError || !profile) {
-        console.error('[Admin Delete Booking] Profile error:', profileError);
-        setDeleteError('Gagal memverifikasi hak akses pengguna.');
+      const response = await fetch('/api/bookings/delete', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ bookingId: bookingToDelete.id }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        setDeleteError(getApiError(result) ?? 'Gagal menghapus data booking.');
         return;
       }
 
-      if (profile.role !== 'super_admin' && profile.role !== 'admin_transaksi') {
-        setDeleteError('Hanya admin yang memiliki hak akses untuk menghapus booking.');
-        return;
-      }
-
-      // 3. Hapus data payment terkait terlebih dahulu
-      const { error: paymentDeleteError } = await supabase
-        .from('payments')
-        .delete()
-        .eq('booking_id', bookingToDelete.id);
-
-      if (paymentDeleteError) {
-        console.error('[Admin Delete Booking - Payments] Error:', paymentDeleteError);
-        setDeleteError('Gagal menghapus data transaksi terkait.');
-        return;
-      }
-
-      // 4. Hapus data booking dari database
-      const { error: bookingDeleteError } = await supabase
-        .from('bookings')
-        .delete()
-        .eq('id', bookingToDelete.id);
-
-      if (bookingDeleteError) {
-        console.error('[Admin Delete Booking - Bookings] Error:', bookingDeleteError);
-        setDeleteError('Gagal menghapus data booking.');
-        return;
-      }
-
-      // 5. Sukses
       alert('Booking berhasil dihapus.');
       setBookingToDelete(null);
 
-      // Refresh list data booking
       await fetchBookings();
     } catch (err) {
       console.error('[Admin Delete Booking] Unexpected error:', err);
@@ -520,9 +683,9 @@ export default function BookingManager() {
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.25, delay: 0.05 }}
-        className="w-full rounded-xl border border-[#E5E7EB] bg-white shadow-sm overflow-hidden flex flex-col min-h-0"
+        className="w-full rounded-xl border border-[#E5E7EB] bg-white shadow-sm overflow-hidden flex flex-col min-h-[500px]"
       >
-        <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-275px)] min-h-[260px] w-full">
+        <div className="flex-1 overflow-x-auto overflow-y-auto min-h-[448px] max-h-[calc(100vh-265px)] w-full flex flex-col">
           <table className="w-full min-w-[880px] text-left text-xs text-[#6B7280]">
             <thead className="sticky top-0 z-10 bg-[#FAFAFA] border-b border-[#E5E7EB] text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF]">
               <tr>
@@ -543,7 +706,13 @@ export default function BookingManager() {
                   label: booking.status,
                   className: 'bg-gray-50 text-gray-700 border border-gray-200'
                 };
-                const payBadge = getPaymentBadge(booking.paymentStatus);
+                const hasPendingPriceConfirmation =
+                  booking.bookingDetails?.subjectPricingStatus === 'admin_confirmation';
+                const payBadge = getPaymentBadge(
+                  hasPendingPriceConfirmation
+                    ? 'Menunggu Konfirmasi Harga'
+                    : booking.paymentStatus,
+                );
                 
                 return (
                   <tr key={booking.id} className="transition-colors hover:bg-[#FAFAFA]/70">
@@ -556,22 +725,55 @@ export default function BookingManager() {
                     <td className="whitespace-nowrap px-3.5 py-2 text-[#374151] font-medium">{booking.package}</td>
                     <td className="whitespace-nowrap px-3.5 py-2 text-[#4B5563]">{booking.date}</td>
                     <td className="whitespace-nowrap px-3.5 py-2 text-[#4B5563]">{booking.time} WIB</td>
-                    <td className="whitespace-nowrap px-3.5 py-2 font-bold text-[#111827]">{booking.price}</td>
+                    <td className="whitespace-nowrap px-3.5 py-2 font-bold text-[#111827]">
+                      {hasPendingPriceConfirmation && (
+                        <span className="block text-[10px] font-semibold text-amber-700">Subtotal sementara</span>
+                      )}
+                      {booking.price}
+                    </td>
                     <td className="whitespace-nowrap px-3.5 py-2">
                       <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${badge.className}`}>
                         {booking.status === 'Ditolak' && <XCircle className="h-3 w-3" />}
                         {booking.status === 'Selesai' && <CheckCircle2 className="h-3 w-3" />}
                         {badge.label}
                       </span>
+                      {booking.locationType === 'Outdoor' && booking.scheduleStatus && (
+                        <span className="mt-1 block text-[10px] font-semibold text-amber-700">
+                          Jadwal: {booking.scheduleStatus === 'approved' ? 'Disetujui' : booking.scheduleStatus === 'rejected' ? 'Ditolak' : 'Menunggu Persetujuan'}
+                        </span>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-3.5 py-2">
                       <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${payBadge.className}`}>
                         {payBadge.label}
                       </span>
                     </td>
-                    <td className="whitespace-nowrap px-3.5 py-2 text-right">
-                      <div className="inline-flex items-center justify-end gap-1">
-                        {booking.status === 'Menunggu' ? (
+                    <td className="px-3.5 py-2">
+                      {/* Layout: slot aksi-kiri (Konfirmasi/Setujui) | slot Detail | slot Hapus/Riwayat — lebar tetap */}
+                      <div className="flex items-center justify-end gap-1">
+                        {/* ── Slot kiri: Konfirmasi / Setujui Jadwal ── */}
+                        {booking.locationType === 'Outdoor' && booking.scheduleStatus === 'pending' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleReviewOutdoorSchedule(booking, 'approve')}
+                              disabled={isUpdating !== null}
+                              className="inline-flex h-6 items-center gap-1 rounded bg-green-50 border border-green-200 px-2 text-[11px] font-semibold text-green-700 hover:bg-green-100 disabled:opacity-50"
+                            >
+                              <Check className="h-3 w-3" />
+                              <span className="hidden xl:inline">Setujui Jadwal</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleReviewOutdoorSchedule(booking, 'reject')}
+                              disabled={isUpdating !== null}
+                              className="inline-flex h-6 items-center gap-1 rounded bg-red-50 border border-red-200 px-2 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                            >
+                              <X className="h-3 w-3" />
+                              <span className="hidden xl:inline">Tolak Jadwal</span>
+                            </button>
+                          </>
+                        ) : booking.status === 'Menunggu' && booking.locationType !== 'Outdoor' ? (
                           <>
                             <button
                               type="button"
@@ -595,27 +797,48 @@ export default function BookingManager() {
                             </button>
                           </>
                         ) : null}
-                        <button
-                          type="button"
-                          onClick={() => setSelectedBooking(booking)}
-                          className="inline-flex h-6 items-center gap-1 rounded bg-white border border-[#E5E7EB] px-2 text-[11px] font-medium text-[#4B5563] hover:border-[#111827]/40 hover:text-[#111827] transition-colors cursor-pointer"
-                          title="Lihat Detail"
-                        >
-                          <Eye className="h-3 w-3 text-[#9CA3AF]" />
-                          <span>Detail</span>
-                        </button>
+
+                        {/* ── Slot Detail — selalu ada di posisi yang sama ── */}
                         <button
                           type="button"
                           onClick={() => {
-                            setDeleteError(null);
-                            setBookingToDelete(booking);
+                            setSelectedBooking(booking);
+                            setPriceConfirmationAmount('');
+                            setPriceConfirmationError(null);
+                            setShowGalleryForm(false);
+                            setGalleryFormError(null);
                           }}
-                          className="inline-flex h-6 items-center gap-1 rounded bg-white border border-red-200 px-2 text-[11px] font-medium text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                          title="Hapus Booking"
+                          className="inline-flex h-6 w-[62px] items-center justify-center gap-1 rounded bg-white border border-[#E5E7EB] px-2 text-[11px] font-medium text-[#4B5563] hover:border-[#111827]/40 hover:text-[#111827] transition-colors cursor-pointer"
+                          title="Lihat Detail"
                         >
-                          <Trash2 className="h-3 w-3 text-red-500" />
-                          <span>Hapus</span>
+                          <Eye className="h-3 w-3 shrink-0 text-[#9CA3AF]" />
+                          <span>Detail</span>
                         </button>
+
+                        {/* ── Slot Hapus / Riwayat — lebar tetap agar Detail tidak bergeser ── */}
+                        <div className="w-[90px] flex items-center justify-center">
+                          {isBookingProtectedFromDeletion(booking.status, booking.paymentStatus) ? (
+                            <span
+                              className="inline-flex h-6 w-full items-center justify-center rounded bg-[#F9FAFB] border border-[#E5E7EB] px-1 text-[10px] font-medium text-[#9CA3AF] cursor-default select-none"
+                              title="Booking yang sudah lunas atau selesai tidak dapat dihapus karena merupakan riwayat transaksi."
+                            >
+                              Riwayat Transaksi
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteError(null);
+                                setBookingToDelete(booking);
+                              }}
+                              className="inline-flex h-6 w-full items-center justify-center gap-1 rounded bg-white border border-red-200 px-2 text-[11px] font-medium text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                              title="Hapus Booking"
+                            >
+                              <Trash2 className="h-3 w-3 shrink-0 text-red-500" />
+                              <span>Hapus</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </td>
                   </tr>
@@ -623,19 +846,19 @@ export default function BookingManager() {
               })}
             </tbody>
           </table>
-        </div>
 
-        {filtered.length === 0 && (
-          <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
-            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#FAFAFA]">
-              <Search className="h-4 w-4 text-[#D4AF37]" />
+          {filtered.length === 0 && (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#FAFAFA]">
+                <Search className="h-4 w-4 text-[#D4AF37]" />
+              </div>
+              <p className="text-sm font-semibold text-[#111827]">Tidak ada booking ditemukan</p>
+              <p className="max-w-sm text-xs text-[#9CA3AF]">
+                Coba ubah tab filter atau kata kunci pencarian untuk melihat booking lainnya.
+              </p>
             </div>
-            <p className="text-sm font-semibold text-[#111827]">Tidak ada booking ditemukan</p>
-            <p className="max-w-sm text-xs text-[#9CA3AF]">
-              Coba ubah tab filter atau kata kunci pencarian untuk melihat booking lainnya.
-            </p>
-          </div>
-        )}
+          )}
+        </div>
 
         {filtered.length > 0 && (
           <div className="flex flex-col gap-2 border-t border-[#E5E7EB] bg-white px-3.5 py-2 sm:flex-row sm:items-center sm:justify-between text-xs text-[#6B7280] shrink-0">
@@ -709,17 +932,21 @@ export default function BookingManager() {
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.98 }}
               transition={{ duration: 0.15 }}
-              className="relative w-full max-w-[720px] max-h-[92vh] overflow-y-auto lg:overflow-visible flex flex-col rounded-xl border border-[#E5E7EB] bg-white shadow-xl"
+              className="relative w-full max-w-[740px] max-h-[calc(100dvh-1.5rem)] sm:max-h-[90dvh] overflow-hidden flex flex-col rounded-xl border border-[#E5E7EB] bg-white shadow-xl"
             >
               {/* Header Modal */}
-              <div className="flex items-center justify-between border-b border-[#E5E7EB] px-5 sm:px-6 py-3.5">
+              <div className="shrink-0 flex items-center justify-between border-b border-[#E5E7EB] bg-white px-5 sm:px-6 py-3.5">
                 <div>
                   <p className="font-mono text-xs text-[#6B7280]">{selectedBooking.bookingCode}</p>
                   <h3 className="text-base font-bold text-[#111827]">Detail Booking</h3>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setSelectedBooking(null)}
+                  onClick={() => {
+                    setSelectedBooking(null);
+                    setShowGalleryForm(false);
+                    setGalleryFormError(null);
+                  }}
                   className="rounded-lg p-1 text-[#9CA3AF] hover:bg-gray-100 hover:text-[#111827] transition-colors cursor-pointer"
                   title="Tutup"
                 >
@@ -728,7 +955,7 @@ export default function BookingManager() {
               </div>
 
               {/* Body Modal (Compact Administrative Layout) */}
-              <div className="px-5 sm:px-6 py-3.5 space-y-3 text-xs">
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-6 py-3.5 space-y-3 text-xs">
                 {/* ── 1. Data Customer ── */}
                 <div>
                   <h4 className="text-[10px] font-bold uppercase tracking-wider text-[#6B7280] mb-1.5">
@@ -743,9 +970,9 @@ export default function BookingManager() {
                       <span className="text-[#9CA3AF] block text-[11px]">No. WhatsApp</span>
                       <p className="font-medium text-[#111827] mt-0.5">{selectedBooking.whatsapp || '-'}</p>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-[#9CA3AF] block text-[11px]">Email</span>
-                      <p className="font-medium text-[#111827] mt-0.5 truncate" title={selectedBooking.email}>
+                      <p className="font-medium text-[#111827] mt-0.5 break-all">
                         {selectedBooking.email || '-'}
                       </p>
                     </div>
@@ -791,8 +1018,78 @@ export default function BookingManager() {
                           <span className="font-medium text-[#6B7280] not-italic">Catatan Lokasi: </span>{selectedBooking.locationNote}
                         </p>
                       )}
+                      {selectedBooking.locationType === 'Outdoor' && selectedBooking.scheduleStatus && (
+                        <div className="mt-1">
+                          <span className="text-[11px] font-medium text-[#6B7280]">Persetujuan Jadwal: </span>
+                          <span className="text-[11px] font-semibold text-[#111827]">
+                            {selectedBooking.scheduleStatus === 'approved' ? 'Disetujui' : selectedBooking.scheduleStatus === 'rejected' ? 'Ditolak' : 'Menunggu Konfirmasi Admin'}
+                          </span>
+                          {selectedBooking.scheduleNote && (
+                            <p className="mt-1 text-[11px] text-red-700">Alasan admin: {selectedBooking.scheduleNote}</p>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
+
+                  {selectedBooking.bookingDetails && (
+                    <div className="mt-3 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] p-3">
+                      <p className="font-semibold text-[#111827]">
+                        Jumlah yang dipilih: {selectedBooking.bookingDetails.subjectCount} {selectedBooking.bookingDetails.subjectLabel.toLowerCase()}
+                      </p>
+                      {selectedBooking.bookingDetails.additionalSubjectCount !== undefined && (
+                        <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2 text-xs text-[#4B5563]">
+                          <span>
+                            Orang tambahan ({selectedBooking.bookingDetails.additionalSubjectCount} × Rp {selectedBooking.bookingDetails.additionalSubjectUnitPrice?.toLocaleString('id-ID')} per orang)
+                          </span>
+                          <span className="font-semibold text-[#111827]">
+                            Rp {selectedBooking.bookingDetails.additionalSubjectSubtotal?.toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                      )}
+                      {selectedBooking.bookingDetails.subjectPricingStatus === 'admin_confirmation' && (
+                        <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900" role="status">
+                          <p className="font-bold">Menunggu Konfirmasi Harga</p>
+                          <p className="mt-1">
+                            {selectedBooking.bookingDetails.subjectPricingNote ?? 'Admin perlu mengonfirmasi total biaya.'}
+                            {' '}Nominal DP 50% dan sisa pembayaran belum final sampai harga disetujui.
+                          </p>
+                        </div>
+                      )}
+                      {selectedBooking.bookingDetails.package.features.length > 0 && (
+                        <ul className="mt-2 list-disc space-y-1 pl-5 text-[#4B5563]">
+                          {selectedBooking.bookingDetails.package.features.map((feature, index) => (
+                            <li key={`admin-feature-${index}`}>{feature}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {selectedBooking.bookingDetails.addons.some((addon) => addon.id !== 'additional_person') && (
+                        <div className="mt-3 border-t border-[#E5E7EB] pt-3">
+                          <p className="font-semibold text-[#111827]">Add-on yang dipilih</p>
+                          <ul className="mt-1 space-y-1 text-[#4B5563]">
+                            {selectedBooking.bookingDetails.addons.filter((addon) => addon.id !== 'additional_person').map((addon) => (
+                              <li key={addon.id} className="flex justify-between gap-2">
+                                <span>{addon.label} × {addon.quantity} ({addon.unitLabel})</span>
+                                <span className="font-semibold text-[#111827]">
+                                  Rp {addon.subtotal.toLocaleString('id-ID')}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      <div className="mt-3 border-t border-[#E5E7EB] pt-2 text-[#4B5563]">
+                        <p className="flex justify-between gap-2">
+                          <span>Subtotal paket</span>
+                          <span>Rp {selectedBooking.bookingDetails.packageSubtotal.toLocaleString('id-ID')}</span>
+                        </p>
+                        <p className="mt-1 flex justify-between gap-2">
+                          <span>Subtotal add-on</span>
+                          <span>Rp {selectedBooking.bookingDetails.addonSubtotal.toLocaleString('id-ID')}</span>
+                        </p>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Info Box Khusus Cash - Home Service */}
                   {isCashPaymentMethod(selectedBooking.paymentMethod) && selectedBooking.locationType === 'Home Service' && (() => {
@@ -852,39 +1149,104 @@ export default function BookingManager() {
                   <h4 className="text-[10px] font-bold uppercase tracking-wider text-[#6B7280] mb-1.5">
                     Status & Pembayaran
                   </h4>
-                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] p-2.5">
-                    <div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] p-3">
+                    <div className="min-w-0">
                       <span className="text-[#9CA3AF] block text-[10px] uppercase font-semibold">Status Booking</span>
-                      <span className={`inline-flex items-center mt-1 rounded px-2 py-0.5 text-[11px] font-semibold ${STATUS_BADGE[selectedBooking.status]?.className || 'bg-gray-50 text-gray-700'}`}>
+                      <span className={`inline-flex items-center whitespace-nowrap mt-1 rounded px-2 py-0.5 text-[11px] font-semibold ${STATUS_BADGE[selectedBooking.status]?.className || 'bg-gray-50 text-gray-700'}`}>
                         {STATUS_BADGE[selectedBooking.status]?.label || selectedBooking.status}
                       </span>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-[#9CA3AF] block text-[10px] uppercase font-semibold">Pembayaran</span>
-                      <span className={`inline-flex items-center mt-1 rounded px-2 py-0.5 text-[11px] font-semibold ${getPaymentBadge(selectedBooking.paymentStatus).className}`}>
-                        {getPaymentBadge(selectedBooking.paymentStatus).label}
+                      <span className={`inline-flex items-center whitespace-nowrap mt-1 rounded px-2 py-0.5 text-[11px] font-semibold ${getPaymentBadge(selectedBooking.bookingDetails?.subjectPricingStatus === 'admin_confirmation' ? 'Menunggu Konfirmasi Harga' : selectedBooking.paymentStatus).className}`}>
+                        {getPaymentBadge(selectedBooking.bookingDetails?.subjectPricingStatus === 'admin_confirmation' ? 'Menunggu Konfirmasi Harga' : selectedBooking.paymentStatus).label}
                       </span>
                     </div>
-                    <div>
-                      <span className="text-[#9CA3AF] block text-[10px] uppercase font-semibold">Total Harga</span>
+                    <div className="min-w-0">
+                      <span className="text-[#9CA3AF] block text-[10px] uppercase font-semibold">Metode</span>
+                      <p className="font-semibold text-[#111827] mt-1 break-words">{selectedBooking.paymentMethod || '-'}</p>
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-[#9CA3AF] block text-[10px] uppercase font-semibold">
+                        {selectedBooking.bookingDetails?.subjectPricingStatus === 'admin_confirmation' ? 'Subtotal sementara' : 'Total Harga'}
+                      </span>
                       <p className="font-bold text-[#111827] mt-1">{selectedBooking.price}</p>
                     </div>
-                    <div>
-                      <span className="text-[#9CA3AF] block text-[10px] uppercase font-semibold">DP Dibayar</span>
-                      <p className="font-semibold text-[#111827] mt-1">{selectedBooking.dp || 'Rp 0'}</p>
-                    </div>
-                    <div>
-                      <span className="text-[#9CA3AF] block text-[10px] uppercase font-semibold">Sisa Tagihan</span>
+                    <div className="min-w-0">
+                      <span className="text-[#9CA3AF] block text-[10px] uppercase font-semibold">
+                        {selectedBooking.bookingDetails?.subjectPricingStatus === 'admin_confirmation' ? 'DP final' : 'DP Dibayar'}
+                      </span>
                       <p className="font-semibold text-[#111827] mt-1">
-                        Rp {(selectedBooking.remainingRaw ?? Math.max(0, selectedBooking.priceRaw - selectedBooking.dpRaw)).toLocaleString('id-ID')}
+                        {selectedBooking.bookingDetails?.subjectPricingStatus === 'admin_confirmation' ? 'Belum ditetapkan' : selectedBooking.dp || 'Rp 0'}
                       </p>
                     </div>
-                    <div>
-                      <span className="text-[#9CA3AF] block text-[10px] uppercase font-semibold">Metode</span>
-                      <p className="font-semibold text-[#111827] mt-1 truncate">{selectedBooking.paymentMethod || '-'}</p>
+                    <div className="min-w-0">
+                      <span className="text-[#9CA3AF] block text-[10px] uppercase font-semibold">Sisa Tagihan</span>
+                      <p className="font-semibold text-[#111827] mt-1">
+                        {selectedBooking.bookingDetails?.subjectPricingStatus === 'admin_confirmation'
+                          ? 'Belum ditetapkan'
+                          : `Rp ${(selectedBooking.remainingRaw ?? Math.max(0, selectedBooking.priceRaw - selectedBooking.dpRaw)).toLocaleString('id-ID')}`}
+                      </p>
                     </div>
                   </div>
+                  {isBookingProtectedFromDeletion(selectedBooking.status, selectedBooking.paymentStatus) && (
+                    <p className="mt-1.5 text-[11px] text-[#6B7280]">
+                      * Booking ini merupakan riwayat transaksi (sudah lunas atau selesai) sehingga tidak dapat dihapus.
+                    </p>
+                  )}
                 </div>
+
+                {selectedBooking.bookingDetails?.subjectPricingStatus === 'admin_confirmation' && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
+                    <h4 className="text-xs font-bold text-amber-950">Konfirmasi Harga Final</h4>
+                    <p className="mt-1 text-[11px] leading-relaxed text-amber-900">
+                      Masukkan total final yang disepakati dengan pelanggan. Minimal subtotal paket dan add-on adalah Rp {priceConfirmationMinimum.toLocaleString('id-ID')}. DP 50% dan sisa pembayaran dihitung server setelah konfirmasi.
+                      {selectedBooking.locationType === 'Outdoor' && selectedBooking.scheduleStatus !== 'approved'
+                        ? ' Tenggat pembayaran 24 jam dimulai setelah jadwal outdoor disetujui.'
+                        : ' Tenggat pembayaran 24 jam dimulai setelah harga dikonfirmasi.'}
+                    </p>
+                    <label className="mt-2 block text-[11px] font-semibold text-[#374151]" htmlFor="final-booking-price">
+                      Total harga final (rupiah)
+                    </label>
+                    <Input
+                      id="final-booking-price"
+                      type="number"
+                      min={priceConfirmationMinimum}
+                      step={1}
+                      value={priceConfirmationAmount}
+                      onChange={(event) => {
+                        setPriceConfirmationAmount(event.target.value);
+                        setPriceConfirmationError(null);
+                      }}
+                      className="mt-1 h-8 rounded bg-white text-xs border-[#E5E7EB]"
+                      disabled={isConfirmingPrice}
+                    />
+                    {priceConfirmationPreview && (
+                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[#374151]">
+                        <span>DP 50%: <strong>Rp {priceConfirmationPreview.dpAmount.toLocaleString('id-ID')}</strong></span>
+                        <span>Sisa: <strong>Rp {priceConfirmationPreview.remainingAmount.toLocaleString('id-ID')}</strong></span>
+                      </div>
+                    )}
+                    {priceConfirmationError && (
+                      <p className="mt-2 text-[11px] font-medium text-red-700" role="alert">
+                        {priceConfirmationError}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmPrice(selectedBooking)}
+                      disabled={
+                        isConfirmingPrice ||
+                        !priceConfirmationPreview ||
+                        priceConfirmationAmountValue < priceConfirmationMinimum
+                      }
+                      className="mt-2 inline-flex items-center gap-1.5 rounded bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isConfirmingPrice && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Konfirmasi Harga Final
+                    </button>
+                  </div>
+                )}
 
                 <div className="border-t border-[#E5E7EB]" />
 
@@ -948,7 +1310,7 @@ export default function BookingManager() {
                         Batal
                       </button>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
                         <label className="text-[10px] font-semibold text-[#6B7280] block mb-0.5">Nama Gallery</label>
                         <Input
@@ -1018,8 +1380,27 @@ export default function BookingManager() {
               </div>
 
               {/* Modal Footer */}
-              <div className="flex items-center justify-end gap-2 border-t border-[#E5E7EB] bg-[#F9FAFB] px-5 sm:px-6 py-3 rounded-b-xl">
-                {selectedBooking.status === 'Menunggu' && (
+              <div className="shrink-0 flex items-center justify-end gap-2 border-t border-[#E5E7EB] bg-[#F9FAFB] px-5 sm:px-6 py-3 rounded-b-xl">
+                {selectedBooking.locationType === 'Outdoor' && selectedBooking.scheduleStatus === 'pending' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleReviewOutdoorSchedule(selectedBooking, 'reject')}
+                      disabled={isUpdating !== null}
+                      className="rounded border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
+                    >
+                      Tolak Jadwal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleReviewOutdoorSchedule(selectedBooking, 'approve')}
+                      disabled={isUpdating !== null}
+                      className="rounded bg-green-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-green-700 disabled:opacity-50"
+                    >
+                      Setujui Jadwal
+                    </button>
+                  </>
+                ) : selectedBooking.status === 'Menunggu' && selectedBooking.locationType !== 'Outdoor' ? (
                   <>
                     <button
                       type="button"
@@ -1038,10 +1419,14 @@ export default function BookingManager() {
                       Konfirmasi
                     </button>
                   </>
-                )}
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => setSelectedBooking(null)}
+                  onClick={() => {
+                    setSelectedBooking(null);
+                    setShowGalleryForm(false);
+                    setGalleryFormError(null);
+                  }}
                   className="rounded border border-[#E5E7EB] bg-white px-4 py-1.5 text-xs font-semibold text-[#4B5563] hover:bg-gray-100 cursor-pointer"
                 >
                   Tutup
@@ -1069,10 +1454,10 @@ export default function BookingManager() {
                 <div>
                   <h3 className="text-lg font-bold text-[#111827]">Hapus Booking</h3>
                   
-                  {/* WARNING INFO IF THE BOOKING IS ACTIVE OR PAID */}
+                  {/* WARNING INFO IF THE BOOKING IS ACTIVE */}
                   {(bookingToDelete.status === 'Menunggu' || 
                     bookingToDelete.paymentStatus === 'Belum Bayar' || 
-                    bookingToDelete.paymentStatus === 'Lunas') ? (
+                    bookingToDelete.paymentStatus === 'DP Dibayar') ? (
                     <p className="mt-2 text-sm text-amber-600 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-left leading-relaxed">
                       Booking ini masih aktif atau memiliki transaksi pembayaran. Pastikan Anda benar-benar ingin menghapusnya.
                     </p>

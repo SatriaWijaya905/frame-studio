@@ -14,7 +14,7 @@ import {
 import type { FavoriteGalleryGroup, FavoritePhoto } from '@/services/galleryService';
 
 export default function FavoriteGalleryPage() {
-  const { user } = useAuth();
+  const { user, isLoading: isAuthLoading } = useAuth();
   const [groups, setGroups] = useState<FavoriteGalleryGroup[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -27,17 +27,13 @@ export default function FavoriteGalleryPage() {
 
   useEffect(() => {
     const currentUserId = user?.id;
-    if (!currentUserId) {
-      setIsLoading(false);
-      return;
-    }
+    if (!currentUserId) return;
     const authenticatedUserId: string = currentUserId;
 
     async function loadFavorites() {
-      setIsLoading(true);
-      setError(null);
       try {
         setGroups(await getUserFavoritePhotos(authenticatedUserId));
+        setError(null);
       } catch (loadError) {
         console.error('[FavoriteGalleryPage] Gagal memuat foto favorit:', loadError);
         setError('Gagal memuat foto favorit. Silakan coba lagi.');
@@ -48,6 +44,7 @@ export default function FavoriteGalleryPage() {
 
     void loadFavorites();
   }, [user]);
+  const isPageLoading = isAuthLoading || (Boolean(user) && isLoading);
 
   const triggerToast = (message: string) => {
     setToastMessage(message);
@@ -116,12 +113,12 @@ export default function FavoriteGalleryPage() {
           <h1 className="text-2xl font-bold text-[#111827] sm:text-3xl">Foto Favorit</h1>
           <p className="mt-1 text-sm text-[#6B7280]">Foto yang Anda tandai sebagai favorit.</p>
         </div>
-        {!isLoading && !error && favoriteCount > 0 && (
+        {!isPageLoading && !error && favoriteCount > 0 && (
           <p className="text-sm font-semibold text-[#6B7280]">{favoriteCount} Foto Favorit</p>
         )}
       </div>
 
-      {isLoading ? (
+      {isPageLoading ? (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {[1, 2, 3, 4].map((item) => <div key={item} className="aspect-square animate-pulse rounded-2xl bg-gray-100" />)}
         </div>

@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useAuth } from '@/context/AuthContext';
 import { deleteAdminGallery, deleteGalleryPhoto, getAdminGalleryById, getAdminGalleryPhotos, updateAdminGallery, uploadGalleryPhoto } from '@/services/galleryService';
-import type { GalleryPhoto } from '@/services/galleryService';
+import type { AdminGalleryDetail, GalleryPhoto } from '@/services/galleryService';
 
 const STATUS_LABEL: Record<string, string> = {
   proses: 'Proses',
@@ -43,7 +43,7 @@ export default function AdminGalleryDetailPage() {
   const { user } = useAuth();
   const id = params?.id;
 
-  const [gallery, setGallery] = useState<any>(null);
+  const [gallery, setGallery] = useState<AdminGalleryDetail | null>(null);
   const [photos, setPhotos] = useState<GalleryPhoto[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +69,6 @@ export default function AdminGalleryDetailPage() {
       if (!id) return;
 
       try {
-        setIsLoading(true);
         setError(null);
         const galleryData = await getAdminGalleryById(id);
         setGallery(galleryData);
@@ -140,13 +139,13 @@ export default function AdminGalleryDetailPage() {
         return;
       }
 
-      setGallery((prev: any) => ({
+      setGallery((prev) => prev ? ({
         ...prev,
         name: trimmedName,
         category: trimmedCategory,
         photographer: form.photographer.trim() || null,
         status: form.status,
-      }));
+      }) : prev);
       setIsEditing(false);
     } catch (err) {
       console.error('[AdminGalleryDetailPage] Gagal update gallery:', err);

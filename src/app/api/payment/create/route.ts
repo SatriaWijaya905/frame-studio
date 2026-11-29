@@ -1,12 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
-import type {
-  MidtransNotification,
-  MidtransTransactionStatus,
-} from '@/types/payment';
 import { createNotification } from '@/services/notificationService';
 import { calculatePaymentBreakdown, isCashPaymentMethod } from '@/constants/payment';
+import { persistPaymentBeforeReturningToken } from './paymentPersistence';
+import { resolveBookingPaymentReadiness } from '@/utils/bookingPaymentReadiness';
 function createServerSupabaseClient() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!;
@@ -23,19 +21,7 @@ function generatePaymentCode(bookingCode: string): string {
 // ── POST /api/payment/create ──────────────────────────────────────────────────
 export async function POST(request: NextRequest) {
   try {
-    // 1. Cek ketersediaan Midtrans Server Key SEBELUM melakukan apapun
-    const serverKey = process.env.MIDTRANS_SERVER_KEY;
-    if (!serverKey || serverKey.trim() === '') {
-      console.error('[Payment Error] MIDTRANS_SERVER_KEY belum diisi di environment variables.');
-      return NextResponse.json(
-        {
-          error: 'Pembayaran sedang dipersiapkan. Silakan coba kembali setelah layanan pembayaran aktif.',
-        },
-        { status: 503 }
-      );
-    }
-
-    // 2. Parse request body
+    // 1. Parse request body
     let body: { bookingId?: string };
     try {
       body = await request.json();
@@ -103,9 +89,32 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const paymentReadiness = resolveBookingPaymentReadiness(booking);
+    if (!paymentReadiness.ready) {
+      return NextResponse.json(
+        {
+          error: paymentReadiness.reason,
+          status: paymentReadiness.waitingForPriceConfirmation
+            ? "Menunggu Konfirmasi Harga"
+            : "Harga Belum Siap",
+        },
+        { status: 409 },
+      );
+    }
+
     if (isCashPaymentMethod(booking.payment_method)) {
       return NextResponse.json(
         { error: 'Booking Cash tidak menggunakan pembayaran Midtrans.' },
+        { status: 422 }
+      );
+    }
+
+    if (
+      booking.location_type === 'Outdoor' &&
+      (booking.schedule_status === 'pending' || booking.schedule_status === 'rejected')
+    ) {
+      return NextResponse.json(
+        { error: 'Pembayaran tersedia setelah jadwal outdoor disetujui Admin Transaksi.' },
         { status: 422 }
       );
     }
@@ -167,11 +176,24 @@ export async function POST(request: NextRequest) {
     }
 
     // 6. Pastikan total_price valid
-    const grossAmount = calculatePaymentBreakdown(booking.total_price).dpAmount;
+    const grossAmount = Number(
+      booking.dp_amount ?? calculatePaymentBreakdown(booking.total_price).dpAmount
+    );
     if (!grossAmount || grossAmount <= 0) {
       return NextResponse.json(
         { error: 'Harga booking tidak valid.' },
         { status: 422 }
+      );
+    }
+
+    const serverKey = process.env.MIDTRANS_SERVER_KEY;
+    if (!serverKey || serverKey.trim() === '') {
+      console.error('[Payment Error] MIDTRANS_SERVER_KEY belum diisi di environment variables.');
+      return NextResponse.json(
+        {
+          error: 'Pembayaran sedang dipersiapkan. Silakan coba kembali setelah layanan pembayaran aktif.',
+        },
+        { status: 503 }
       );
     }
 
@@ -184,8 +206,12 @@ export async function POST(request: NextRequest) {
       .limit(1)
       .maybeSingle();
 
-    if (existingPaymentError && existingPaymentError.code !== 'PGRST116') {
+    if (existingPaymentError) {
       console.error('[Payment] Gagal mengecek payment existing:', existingPaymentError);
+      return NextResponse.json(
+        { error: 'Gagal memeriksa data pembayaran. Silakan coba kembali.' },
+        { status: 500 }
+      );
     }
 
     const shouldReuseExistingPayment =
@@ -278,26 +304,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 9. Simpan payment ke tabel payments (idempotent untuk single booking)
-    if (shouldReuseExistingPayment && existingPayment) {
-      const { error: updateError } = await supabase
-        .from('payments')
-        .update({
-          payment_code: paymentCode,
-          amount: grossAmount,
-          payment_method: null,
-          payment_status: 'pending',
-          transaction_id: transactionId,
-          paid_at: null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', existingPayment.id);
-
-      if (updateError) {
-        console.error('[Payment] Gagal memperbarui existing payment:', updateError);
-      }
-    } else {
-      const { error: insertError } = await supabase.from('payments').insert({
+    // 9. Simpan payment terlebih dahulu; token tidak boleh diteruskan jika gagal.
+    const paymentPersistence = await persistPaymentBeforeReturningToken(
+      snapToken,
+      {
         booking_id: bookingId,
         payment_code: paymentCode,
         amount: grossAmount,
@@ -305,29 +315,52 @@ export async function POST(request: NextRequest) {
         payment_status: 'pending',
         transaction_id: transactionId,
         paid_at: null,
-      });
-
-      if (insertError) {
-        console.error('[Payment] Gagal menyimpan payment:', insertError);
-      } else {
-        await createNotification(
-          {
-            userId: booking.user_id,
-            bookingId: bookingId,
-            title: 'Menunggu pembayaran',
-            message: 'Booking Anda menunggu pembayaran. Segera lakukan pembayaran sebelum batas waktu berakhir.',
-            type: 'pending_payment',
-          },
-          supabase
-        );
+      },
+      shouldReuseExistingPayment && existingPayment ? existingPayment.id : null,
+      {
+        insert: async (payment) => {
+          const { error } = await supabase.from('payments').insert(payment);
+          return { error };
+        },
+        update: async (id, payment) => {
+          const { error } = await supabase
+            .from('payments')
+            .update({ ...payment, updated_at: new Date().toISOString() })
+            .eq('id', id);
+          return { error };
+        },
       }
+    );
+
+    if (!paymentPersistence.success) {
+      console.error(
+        `[Payment] Gagal ${paymentPersistence.operation === 'insert' ? 'menyimpan' : 'memperbarui'} payment:`,
+        paymentPersistence.error
+      );
+      return NextResponse.json(
+        { error: 'Gagal menyimpan data pembayaran. Silakan coba kembali.' },
+        { status: 500 }
+      );
+    }
+
+    if (paymentPersistence.operation === 'insert') {
+      await createNotification(
+        {
+          userId: booking.user_id,
+          bookingId: bookingId,
+          title: 'Menunggu pembayaran',
+          message: 'Booking Anda menunggu pembayaran. Segera lakukan pembayaran sebelum batas waktu berakhir.',
+          type: 'pending_payment',
+        },
+        supabase
+      );
     }
 
     // 10. Return snap token ke frontend (JANGAN return server key)
     return NextResponse.json(
       {
         success: true,
-        token: snapToken,
+        token: paymentPersistence.token,
         paymentCode: paymentCode
       },
       { status: 200 }

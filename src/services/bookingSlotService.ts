@@ -29,7 +29,7 @@ export async function getBookedTimeSlots(date: string): Promise<string[]> {
 export async function getBookedBookings(date: string): Promise<BookedSlotAvailabilityRow[]> {
   if (!date) return [];
 
-  const { data, error } = await supabase.rpc('get_booked_slot_availability', {
+  const { data, error } = await supabase.rpc('get_booked_slot_availability_v2', {
     p_date: date,
   });
 

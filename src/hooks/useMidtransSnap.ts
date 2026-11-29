@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useState } from 'react';
 
 // Extend Window interface untuk Midtrans Snap
 declare global {
@@ -48,7 +48,7 @@ interface UseMidtransSnapReturn {
  * TIDAK menggunakan Server Key — hanya Client Key (NEXT_PUBLIC).
  */
 export function useMidtransSnap(): UseMidtransSnapReturn {
-  const isLoadedRef = useRef(false);
+  const [isLoaded, setIsLoaded] = useState(false);
   const clientKey = process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY || '';
 
   useEffect(() => {
@@ -61,7 +61,7 @@ export function useMidtransSnap(): UseMidtransSnapReturn {
     // Jika script sudah ada di DOM, skip
     const existingScript = document.getElementById('midtrans-snap-script');
     if (existingScript) {
-      isLoadedRef.current = true;
+      window.setTimeout(() => setIsLoaded(Boolean(window.snap)), 0);
       return;
     }
 
@@ -76,7 +76,7 @@ export function useMidtransSnap(): UseMidtransSnapReturn {
     script.setAttribute('data-client-key', clientKey);
 
     script.onload = () => {
-      isLoadedRef.current = true;
+      setIsLoaded(true);
     };
 
     script.onerror = () => {
@@ -113,7 +113,7 @@ export function useMidtransSnap(): UseMidtransSnapReturn {
   };
 
   return {
-    isLoaded: isLoadedRef.current,
+    isLoaded,
     pay,
   };
 }

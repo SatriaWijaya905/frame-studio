@@ -138,7 +138,7 @@ export default function LayananPage() {
               APA YANG KAMI TAWARKAN
             </span>
             <h2 className="text-[38px] sm:text-[48px] font-bold text-[#111827] leading-[1.1] tracking-tight">
-              Delapan Layanan<br />
+              Sembilan Layanan<br />
               <span className="text-gray-400 font-light italic">untuk Setiap Kebutuhan Anda</span>
             </h2>
           </motion.div>

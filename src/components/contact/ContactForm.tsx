@@ -1,10 +1,16 @@
 "use client";
 
 import React, { useState } from 'react';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { supabase } from '@/lib/supabase';
+import {
+  CONTACT_SERVICE_OPTIONS,
+  buildContactMessagePayload,
+  isCustomServiceSelection,
+  submitContactMessage,
+  validateContactForm,
+} from '@/services/contactMessageService';
 
 export default function ContactForm() {
   const [formData, setFormData] = useState({
@@ -12,6 +18,7 @@ export default function ContactForm() {
     email: '',
     whatsapp: '',
     service: '',
+    customServiceType: '',
     date: '',
     message: ''
   });
@@ -21,19 +28,10 @@ export default function ContactForm() {
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState(false);
 
+  const isCustomServiceSelected = isCustomServiceSelection(formData.service);
+
   const validate = () => {
-    let tempErrors: Record<string, string> = {};
-    if (!formData.name) tempErrors.name = "Nama lengkap wajib diisi";
-    if (!formData.email) {
-      tempErrors.email = "Email wajib diisi";
-    } else if (!/\S+@\S+\.\S+/.test(formData.email)) {
-      tempErrors.email = "Format email tidak valid";
-    }
-    if (!formData.whatsapp) tempErrors.whatsapp = "Nomor WhatsApp wajib diisi";
-    if (!formData.service) tempErrors.service = "Pilih jenis layanan";
-    if (!formData.date) tempErrors.date = "Tanggal pemotretan wajib diisi";
-    if (!formData.message) tempErrors.message = "Pesan wajib diisi";
-    
+    const tempErrors = validateContactForm(formData);
     setErrors(tempErrors);
     return Object.keys(tempErrors).length === 0;
   };
@@ -43,14 +41,18 @@ export default function ContactForm() {
     setSubmitMessage(null);
     if (validate()) {
       setIsSubmitting(true);
-      const { error } = await supabase.from('contact_messages').insert({
-        name: formData.name.trim(),
-        email: formData.email.trim(),
-        whatsapp: formData.whatsapp.trim() || null,
-        shooting_date: formData.date || null,
-        service: formData.service || null,
-        message: formData.message.trim(),
+      const payload = buildContactMessagePayload({
+        name: formData.name,
+        email: formData.email,
+        whatsapp: formData.whatsapp,
+        date: formData.date,
+        service: formData.service,
+        customServiceType: formData.customServiceType,
+        message: formData.message,
+        source: 'contact_page',
       });
+
+      const { error } = await submitContactMessage(payload);
 
       if (error) {
         console.error('Contact message submission failed:', error);
@@ -59,7 +61,15 @@ export default function ContactForm() {
       } else {
         setSubmitError(false);
         setSubmitMessage('Pesan berhasil dikirim. Tim kami akan segera menghubungi Anda.');
-        setFormData({ name: '', email: '', whatsapp: '', service: '', date: '', message: '' });
+        setFormData({
+          name: '',
+          email: '',
+          whatsapp: '',
+          service: '',
+          customServiceType: '',
+          date: '',
+          message: '',
+        });
       }
       setIsSubmitting(false);
     }
@@ -67,9 +77,19 @@ export default function ContactForm() {
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
-    if (errors[name]) {
-      setErrors(prev => ({ ...prev, [name]: '' }));
+    setFormData(prev => ({
+      ...prev,
+      [name]: value,
+      ...(name === 'service' && !isCustomServiceSelection(value)
+        ? { customServiceType: '' }
+        : {}),
+    }));
+    if (errors[name] || (name === 'service' && errors.customServiceType)) {
+      setErrors(prev => ({
+        ...prev,
+        [name]: '',
+        ...(name === 'service' ? { customServiceType: '' } : {}),
+      }));
     }
   };
 
@@ -148,23 +168,58 @@ export default function ContactForm() {
                   className={`flex h-10 w-full rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${errors.service ? 'border-red-500' : ''}`}
                 >
                   <option value="">Pilih Layanan</option>
-                  <option value="Wedding">Wedding</option>
-                  <option value="Pre-Wedding">Pre-Wedding</option>
-                  <option value="Family Portrait">Family Portrait</option>
-                  <option value="Personal Portrait">Personal Portrait</option>
-                  <option value="Commercial">Commercial</option>
+                  {CONTACT_SERVICE_OPTIONS.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
                 </select>
                 {errors.service && <p className="text-red-500 text-xs mt-1">{errors.service}</p>}
               </div>
 
+              <AnimatePresence initial={false}>
+                {isCustomServiceSelected && (
+                  <motion.div
+                    key="custom-service-type-field"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={{ duration: 0.2, ease: 'easeOut' }}
+                    className="overflow-hidden"
+                  >
+                    <div className="pt-0.5">
+                      <label className="block text-sm font-medium text-[#111827] mb-1.5">
+                        Jenis Fotografi yang Dibutuhkan <span className="text-red-500">*</span>
+                      </label>
+                      <Input
+                        name="customServiceType"
+                        value={formData.customServiceType}
+                        onChange={handleChange}
+                        placeholder="Contoh: Foto produk makanan, foto komunitas, fotografi interior"
+                        className={`bg-white border-[#E5E7EB] ${errors.customServiceType ? 'border-red-500' : ''}`}
+                      />
+                      {errors.customServiceType && (
+                        <p className="text-red-500 text-xs mt-1">{errors.customServiceType}</p>
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
               <div>
-                <label className="block text-sm font-medium text-[#111827] mb-1.5">Pesan</label>
+                <label className="block text-sm font-medium text-[#111827] mb-1.5">
+                  {isCustomServiceSelected ? 'Deskripsi Kebutuhan' : 'Pesan'}
+                </label>
                 <textarea 
                   name="message"
                   value={formData.message}
                   onChange={handleChange}
                   rows={4}
-                  placeholder="Ceritakan detail kebutuhan Anda..."
+                  placeholder={
+                    isCustomServiceSelected
+                      ? 'Jelaskan kebutuhan fotografi khusus Anda (konsep, lokasi, jumlah foto, dll.)...'
+                      : 'Ceritakan detail kebutuhan Anda...'
+                  }
                   className={`flex w-full rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${errors.message ? 'border-red-500' : ''}`}
                 />
                 {errors.message && <p className="text-red-500 text-xs mt-1">{errors.message}</p>}
